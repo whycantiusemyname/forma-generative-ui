@@ -1,0 +1,393 @@
+{
+  "name": "dsl-v2-sensor-monitor-golden",
+  "description": "Executable P0 contract fixture shared by Server (A), Pure Runtime (B), Browser/Host (C), and Acceptance (D).",
+  "intro": "已创建动态传感器监控台，支持阈值联动、筛选、逐行调节与备注提交。",
+  "nodes": [
+    {
+      "id": "proto",
+      "parent": "root",
+      "type": "protocol",
+      "props": { "version": 2 }
+    },
+    {
+      "id": "app_state",
+      "parent": "root",
+      "type": "state",
+      "props": {
+        "values": {
+          "threshold": 60,
+          "filter": "all",
+          "draftName": "",
+          "sensors": [
+            { "id": "s1", "name": "温度传感器", "temperature": 42, "note": "正常巡检" },
+            { "id": "s2", "name": "压力传感器", "temperature": 75, "note": "需要复查" },
+            { "id": "s3", "name": "湿度传感器", "temperature": 55, "note": "" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "app_computed",
+      "parent": "root",
+      "type": "computed",
+      "props": {
+        "items": [
+          { "name": "totalCount", "expr": "{{len(sensors)}}" },
+          { "name": "alertCount", "expr": "{{count(sensors, s => s.temperature > threshold)}}" },
+          {
+            "name": "visibleSensors",
+            "expr": "{{filter(sensors, s => filter === 'all' ? true : (filter === 'alert' ? s.temperature > threshold : s.temperature <= threshold))}}"
+          },
+          { "name": "hasVisible", "expr": "{{len(visibleSensors) > 0}}" }
+        ]
+      }
+    },
+    {
+      "id": "root_card",
+      "parent": "root",
+      "type": "card",
+      "props": { "title": "环境监控中心", "subtitle": "共 {{totalCount}} 台 · 告警 {{alertCount}} 台" }
+    },
+    {
+      "id": "controls_row",
+      "parent": "root_card",
+      "type": "row",
+      "props": { "gap": "md", "align": "center" }
+    },
+    {
+      "id": "threshold_slider",
+      "parent": "controls_row",
+      "type": "slider",
+      "props": {
+        "label": "报警阈值",
+        "min": 20,
+        "max": 100,
+        "step": 5,
+        "unit": "°C",
+        "value": "{{threshold}}",
+        "on": {
+          "change": { "op": "set", "target": "threshold", "value": "{{$value}}" }
+        }
+      }
+    },
+    {
+      "id": "filter_segments",
+      "parent": "controls_row",
+      "type": "segments",
+      "props": {
+        "label": "设备筛选",
+        "options": [
+          { "label": "全部", "value": "all" },
+          { "label": "告警", "value": "alert" },
+          { "label": "正常", "value": "normal" }
+        ],
+        "value": "{{filter}}",
+        "on": {
+          "change": { "op": "set", "target": "filter", "value": "{{$value}}" }
+        }
+      }
+    },
+    {
+      "id": "toolbar_row",
+      "parent": "root_card",
+      "type": "row",
+      "props": { "gap": "sm", "align": "center" }
+    },
+    {
+      "id": "draft_input",
+      "parent": "toolbar_row",
+      "type": "input",
+      "props": {
+        "label": "新设备名称",
+        "placeholder": "输入中文或型号…",
+        "value": "{{draftName}}",
+        "on": {
+          "change": { "op": "set", "target": "draftName", "value": "{{$value}}" }
+        }
+      }
+    },
+    {
+      "id": "add_btn",
+      "parent": "toolbar_row",
+      "type": "button",
+      "props": {
+        "label": "添加设备",
+        "on": {
+          "click": [
+            {
+              "op": "if",
+              "test": "{{trim(draftName) !== ''}}",
+              "then": [
+                {
+                  "op": "push",
+                  "target": "sensors",
+                  "item": {
+                    "id": "{{uid('s')}}",
+                    "name": "{{trim(draftName)}}",
+                    "temperature": 35,
+                    "note": ""
+                  }
+                },
+                { "op": "set", "target": "draftName", "value": "" }
+              ],
+              "else": [
+                { "op": "toast", "text": "请先输入设备名称" }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "copy_btn",
+      "parent": "toolbar_row",
+      "type": "button",
+      "props": {
+        "label": "复制摘要",
+        "variant": "outline",
+        "on": {
+          "click": {
+            "op": "copy",
+            "text": "设备总数：{{totalCount}}，告警数：{{alertCount}}（阈值 {{threshold}}°C）",
+            "notice": "监控摘要已复制"
+          }
+        }
+      }
+    },
+    {
+      "id": "reset_btn",
+      "parent": "toolbar_row",
+      "type": "button",
+      "props": {
+        "label": "恢复默认",
+        "variant": "ghost",
+        "on": {
+          "click": { "op": "reset" }
+        }
+      }
+    },
+    {
+      "id": "empty_group",
+      "parent": "root_card",
+      "type": "group",
+      "when": "{{!hasVisible}}",
+      "props": {}
+    },
+    {
+      "id": "empty_text",
+      "parent": "empty_group",
+      "type": "text",
+      "props": { "text": "当前筛选下暂无设备。" }
+    },
+    {
+      "id": "list_stack",
+      "parent": "root_card",
+      "type": "stack",
+      "when": "{{hasVisible}}",
+      "props": { "gap": "sm" }
+    },
+    {
+      "id": "sensor_loop",
+      "parent": "list_stack",
+      "type": "each",
+      "props": {
+        "in": "{{visibleSensors}}",
+        "as": "sensor",
+        "index": "i",
+        "key": "{{sensor.id}}",
+        "source": "sensors"
+      }
+    },
+    {
+      "id": "sensor_card",
+      "parent": "sensor_loop",
+      "type": "card",
+      "props": { "title": "{{sensor.name}}", "subtitle": "当前读数：{{sensor.temperature}}°C" }
+    },
+    {
+      "id": "badge_alert",
+      "parent": "sensor_card",
+      "type": "badge",
+      "when": "{{sensor.temperature > threshold}}",
+      "props": { "text": "超出阈值", "tone": "rose", "pill": true }
+    },
+    {
+      "id": "badge_ok",
+      "parent": "sensor_card",
+      "type": "badge",
+      "when": "{{sensor.temperature <= threshold}}",
+      "props": { "text": "正常", "tone": "green", "pill": true }
+    },
+    {
+      "id": "sensor_slider",
+      "parent": "sensor_card",
+      "type": "slider",
+      "props": {
+        "label": "模拟温度",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "unit": "°C",
+        "value": "{{sensor.temperature}}",
+        "on": {
+          "change": {
+            "op": "update",
+            "target": "sensors",
+            "byId": "{{sensor.id}}",
+            "patch": { "temperature": "{{$value}}" }
+          }
+        }
+      }
+    },
+    {
+      "id": "sensor_form",
+      "parent": "sensor_card",
+      "type": "form",
+      "props": {
+        "action": "send",
+        "message": "请分析设备「{{sensor.name}}」({{sensor.temperature}}°C)\n备注：{{sensor.note}}"
+      }
+    },
+    {
+      "id": "sensor_note_input",
+      "parent": "sensor_form",
+      "type": "input",
+      "props": {
+        "label": "巡检备注",
+        "placeholder": "输入备注后回车提交",
+        "required": true,
+        "value": "{{sensor.note}}",
+        "on": {
+          "change": {
+            "op": "update",
+            "target": "sensors",
+            "byId": "{{sensor.id}}",
+            "patch": { "note": "{{$value}}" }
+          }
+        }
+      }
+    },
+    {
+      "id": "sensor_submit_btn",
+      "parent": "sensor_form",
+      "type": "button",
+      "props": {
+        "label": "发起诊断",
+        "submit": true,
+        "disabled": "{{!trim(sensor.note)}}"
+      }
+    },
+    {
+      "id": "sensor_delete_btn",
+      "parent": "sensor_card",
+      "type": "button",
+      "props": {
+        "label": "移除",
+        "variant": "ghost",
+        "on": {
+          "click": { "op": "remove", "target": "sensors", "byId": "{{sensor.id}}" }
+        }
+      }
+    }
+  ],
+  "expectations": {
+    "version": 2,
+    "writableKeys": ["threshold", "filter", "draftName", "sensors"],
+    "computedKeys": ["totalCount", "alertCount", "visibleSensors", "hasVisible"],
+    "initialComputed": {
+      "totalCount": 3,
+      "alertCount": 1,
+      "hasVisible": true
+    },
+    "initialLoopCardIds": ["sensor_card::s1", "sensor_card::s2", "sensor_card::s3"],
+    "actionCases": [
+      {
+        "name": "update_sensor_temp_via_byId",
+        "templateId": "sensor_slider",
+        "keyChain": ["s1"],
+        "event": "change",
+        "value": 80,
+        "expectOk": true,
+        "expectSensorTemp": { "id": "s1", "temperature": 80 },
+        "expectAlertCount": 2
+      },
+      {
+        "name": "add_empty_draft_shows_toast_only",
+        "templateId": "add_btn",
+        "keyChain": [],
+        "event": "click",
+        "expectOk": true,
+        "expectPatchKeys": [],
+        "expectHostOps": [{ "op": "toast", "text": "请先输入设备名称" }]
+      },
+      {
+        "name": "add_chinese_draft_preserves_literal_braces",
+        "initialStateOverride": { "draftName": "湿度计 {{threshold}}" },
+        "templateId": "add_btn",
+        "keyChain": [],
+        "event": "click",
+        "expectOk": true,
+        "expectAddedName": "湿度计 {{threshold}}",
+        "expectDraftCleared": ""
+      },
+      {
+        "name": "stale_instance_after_delete_rejected",
+        "initialStateOverride": {
+          "sensors": [{ "id": "s1", "name": "温度传感器", "temperature": 42, "note": "正常巡检" }]
+        },
+        "templateId": "sensor_slider",
+        "keyChain": ["s2"],
+        "event": "change",
+        "value": 90,
+        "expectOk": false
+      },
+      {
+        "name": "copy_report_emits_host_op",
+        "templateId": "copy_btn",
+        "keyChain": [],
+        "event": "click",
+        "expectOk": true,
+        "expectHostOps": [
+          { "op": "copy", "text": "设备总数：3，告警数：1（阈值 60°C）", "notice": "监控摘要已复制" }
+        ]
+      }
+    ],
+    "formSubmissionCases": [
+      {
+        "name": "row_form_submit_preserves_chinese_and_literal_braces",
+        "initialStateOverride": {
+          "sensors": [
+            { "id": "s1", "name": "温度传感器", "temperature": 42, "note": "复查 {{threshold}}\n第二行" }
+          ]
+        },
+        "sourceId": "sensor_form::s1",
+        "submitterId": "sensor_submit_btn::s1",
+        "keyChain": ["s1"],
+        "expectText": "请分析设备「温度传感器」(42°C)\n备注：复查 {{threshold}}\n第二行"
+      },
+      {
+        "name": "row_form_empty_note_blocked",
+        "sourceId": "sensor_form::s3",
+        "submitterId": "sensor_submit_btn::s3",
+        "keyChain": ["s3"],
+        "expectError": true
+      }
+    ],
+    "patchValidationCases": {
+      "validV2": [
+        { "threshold": 70 },
+        {
+          "sensors": [
+            { "id": "s1", "name": "温度传感器", "temperature": 65, "note": "已调整" }
+          ]
+        }
+      ],
+      "invalidV2": [
+        { "alertCount": 99 },
+        { "undeclaredField": "boom" },
+        { "__proto__": { "polluted": true } },
+        { "sensors": "not_too_deep_but_check_depth", "nested": { "a": { "b": { "c": { "d": { "e": { "f": { "g": 1 } } } } } } } }
+      ]
+    }
+  }
+}
