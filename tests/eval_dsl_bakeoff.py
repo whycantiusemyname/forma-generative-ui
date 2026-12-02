@@ -9,6 +9,7 @@ semantics as Forma. It is a benchmark profile, not an upstream SDK validator.
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -25,7 +26,7 @@ TASKS = {
     "card": "Show a card titled Weather with text Sunny.",
     "form": "Create a form with boolean state extra=false. A toggle updates extra. "
     "Only when extra is true show an input editing state note. Submit sends the note.",
-    "list": "Build an editable list with rows (id, name), search input q and derived visible "
+    "list": "Build an editable list with rows [{id:a,name:Alpha},{id:b,name:Beta}], search input q and derived visible "
     "filtering rows by name using q. Repeat visible, keyed by row.id; edit names by id.",
     "revise": "Keep the previous Weather card and Sunny text. Add a button that toggles "
     "boolean state details and a conditional text Forecast shown when details is true.",
@@ -107,7 +108,14 @@ def sample(task):
             node("send", "button", "form1", label="Send", submit=True),
         ]
     return head + [
-        node("vars", "state", values={"q": "", "rows": [{"id": "a", "name": "Alice"}]}),
+        node(
+            "vars",
+            "state",
+            values={
+                "q": "",
+                "rows": [{"id": "a", "name": "Alpha"}, {"id": "b", "name": "Beta"}],
+            },
+        ),
         node(
             "calc",
             "computed",
@@ -252,80 +260,26 @@ def decode(raw, protocol):
             parents.add(ident)
     require(sum(n["parent"] == "root" for n in nodes) == 1)
     require(not (state.keys() & computed.keys()))
-    return nodes, state, computed
-
-
-def checks(task, nodes, state, computed):
-    def matches(kind, **props):
-        return [
-            n
-            for n in nodes
-            if n["type"] == kind and props.items() <= n["props"].items()
-        ]
-
-    def bound(kind, event, op, **fields):
-        return [
-            n
-            for n in matches(kind)
-            if all(
-                n["props"].get("on", {}).get(event, {}).get(k) == v
-                for k, v in dict(fields, op=op).items()
-            )
-        ]
-
-    def conditional(nodes, key):
-        return any(key in n.get("when", "") for n in nodes)
-
-    if task in ("card", "revise"):
-        result = {
-            "original_card": any(
-                t["parent"] == c["id"]
-                for c in matches("card", title="Weather")
-                for t in matches("text", text="Sunny")
-            )
-        }
-        if task == "revise":
-            result.update(
-                state=state.get("details") is False,
-                action=bool(bound("button", "click", "toggle", target="details")),
-                conditional=conditional(matches("text", text="Forecast"), "details"),
-            )
-        return result
-    if task == "form":
-        return dict(
-            state=state.get("extra") is False and "note" in state,
-            toggle=bool(bound("toggle", "change", "set", target="extra")),
-            conditional_edit=conditional(
-                bound("input", "change", "set", target="note"), "extra"
-            ),
-            submission=any(
-                "note" in f["props"]["on"]["submit"]["message"]
-                and any(b["parent"] == f["id"] for b in matches("button", submit=True))
-                for f in bound("form", "submit", "send")
-            ),
-        )
-    loops = matches("each", source="rows", **{"in": "{{visible}}"})
-    return dict(
-        state=isinstance(state.get("rows"), list) and "q" in state,
-        filter=all(
-            k in computed.get("visible", "") for k in ("filter", "rows", "name", "q")
-        ),
-        search=bool(bound("input", "change", "set", target="q")),
-        keyed_edit=any(
-            n["parent"] == loop["id"]
-            and ".id" in loop["props"]["key"]
-            and n["props"]["on"]["change"]["byId"] == loop["props"]["key"]
-            and "name" in n["props"]["on"]["change"]["patch"]
-            for loop in loops
-            for n in bound("input", "change", "update", target="rows")
-        ),
-    )
+    if protocol == SPEC:
+        ident = "protocol"
+        while ident in ids:
+            ident += "_"
+        records.insert(0, node(ident, "protocol", version=2))
+    return records
 
 
 def score(raw, protocol, task):
     try:
-        nodes, state, computed = decode(raw, protocol)
-        result = checks(task, nodes, state, computed)
+        nodes = decode(raw, protocol)
+        process = subprocess.run(
+            ["node", str(ROOT / "tests/eval_runtime_grader.mjs")],
+            input=dump(dict(task=task, nodes=nodes)),
+            encoding="utf-8",
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        result = json.loads(process.stdout)
         return dict(valid=True, complete=all(result.values()), checks=result)
     except (
         ValueError,
@@ -453,7 +407,7 @@ def first_visual(raw, protocol):
     return False
 
 
-def live(api, protocol, task, shots):
+def live(api, protocol, task, shots, responses):
     rules, turns = prompt(protocol, shots, task)
     rules += ' For additional catalog help you may return only {"type":"lookup"} once.'
     start = time.monotonic()
@@ -479,6 +433,7 @@ def live(api, protocol, task, shots):
         )
         raw = ""
         completed = False
+        responses.append("")
         with urlopen(request, timeout=120) as stream:
             for line in stream:
                 if not line.startswith(b"data:") or line[5:].strip() == b"[DONE]":
@@ -487,6 +442,7 @@ def live(api, protocol, task, shots):
                 kind = packet.get("type")
                 if kind == "response.output_text.delta":
                     raw += packet["delta"]
+                    responses[-1] = raw
                     if len(raw) > 180000:
                         raise ValueError("output limit")
                     if metrics["first_node_ms"] is None and first_visual(raw, protocol):
@@ -533,7 +489,7 @@ def dry(protocol, task):
         if task != "card"
         else good.replace("Sunny", "Rain")
     )
-    for label, raw, valid, complete in [
+    specimens = [
         ("standard", good, True, True),
         ("missing-behavior", partial, True, False),
         ("truncated", good[:-1], False, False),
@@ -545,7 +501,18 @@ def dry(protocol, task):
             False,
             False,
         ),
-    ]:
+    ]
+    if task == "form":
+        for label, action, complete in [
+            ("broken-toggle", {"op": "set", "target": "extra", "value": False}, False),
+            ("toggle-op", {"op": "toggle", "target": "extra"}, True),
+        ]:
+            nodes = sample(task)
+            next(n for n in nodes if n["type"] == "toggle")["props"]["on"]["change"] = (
+                action
+            )
+            specimens.append((label, encode(nodes, protocol), True, complete))
+    for label, raw, valid, complete in specimens:
         row = score(raw, protocol, task)
         if (row["valid"], row["complete"]) != (valid, complete):
             raise AssertionError((protocol, task, label, row))
@@ -554,6 +521,7 @@ def dry(protocol, task):
         yield dict(
             row,
             specimen=label,
+            raw=raw,
             input_tokens=None,
             output_tokens=None,
             first_node_ms=None,
@@ -585,13 +553,18 @@ def report(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
+    parser.add_argument(
+        "--mode", choices=["dry-run", "live", "rescore"], default="dry-run"
+    )
     parser.add_argument(
         "--output-dir",
         type=Path,
         help="write bakeoff.json and bakeoff.md (default: stdout)",
     )
+    parser.add_argument("--input-dir", type=Path)
     args = parser.parse_args()
+    if args.mode == "rescore" and not args.input_dir:
+        parser.error("rescore requires --input-dir")
     api = load_config(ROOT / ".env") if args.mode == "live" else None
     if api and not api.key:
         parser.exit(
@@ -600,33 +573,76 @@ def main():
             "and set FORMA_PROVIDER=openai or deepseek.\n",
         )
     rows = []
-    for task in TASKS:
-        for protocol in (FORM, SPEC):
-            for shots in ("zero-shot", "few-shot"):
-                if api:
-                    try:
-                        results = [live(api, protocol, task, shots)]
-                    except (OSError, ValueError, RuntimeError, KeyError) as exc:
-                        # Provider error bodies and endpoint URLs can contain credentials.
-                        results = [
-                            dict(
-                                valid=False,
-                                complete=False,
-                                checks={},
-                                error=type(exc).__name__,
-                                input_tokens=None,
-                                output_tokens=None,
-                                first_node_ms=None,
-                                lookups=None,
+
+    def archive(slug, raw):
+        rel = f"raw/{slug}.txt"
+        path = args.output_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(
+            (raw.replace(api.key, "[redacted]") if api else raw).encode("utf-8")
+        )
+        return rel
+
+    model = api.model if api else None
+    if args.mode == "rescore":
+        prior = json.loads(
+            (args.input_dir / "bakeoff.json").read_text(encoding="utf-8")
+        )
+        model = prior.get("model")
+        for row in prior["trials"]:
+            path = (args.input_dir / row["raw_file"]).resolve()
+            require(path.is_relative_to((args.input_dir / "raw").resolve()))
+            raw = path.read_bytes().decode("utf-8")
+            row.update(score(raw, row["protocol"], row["task"]))
+            if "error" in row:
+                row.update(valid=False, complete=False)
+            if args.output_dir:
+                row["raw_file"] = archive(path.stem, raw)
+            rows.append(row)
+    else:
+        for task in TASKS:
+            for protocol in (FORM, SPEC):
+                for shots in ("zero-shot", "few-shot"):
+                    responses = []
+                    if api:
+                        try:
+                            results = [live(api, protocol, task, shots, responses)]
+                        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                            # Provider error bodies and endpoint URLs can contain credentials.
+                            results = [
+                                dict(
+                                    valid=False,
+                                    complete=False,
+                                    checks={},
+                                    error=type(exc).__name__,
+                                    input_tokens=None,
+                                    output_tokens=None,
+                                    first_node_ms=None,
+                                    lookups=None,
+                                )
+                            ]
+                    else:
+                        prompt(protocol, shots, task)
+                        results = dry(protocol, task)
+                    for result in results:
+                        raw = result.pop("raw", responses[-1] if responses else "")
+                        if args.output_dir:
+                            slug = "-".join(
+                                [
+                                    task,
+                                    "forma" if protocol == FORM else "spec",
+                                    shots,
+                                    result.get("specimen", "live"),
+                                ]
                             )
-                        ]
-                else:
-                    prompt(protocol, shots, task)
-                    results = dry(protocol, task)
-                rows.extend(
-                    dict(protocol=protocol, condition=shots, task=task, **r)
-                    for r in results
-                )
+                            for i, response in enumerate(responses[:-1]):
+                                archive(slug + f"-attempt-{i + 1}", response)
+                            result["raw_file"] = archive(slug, raw)
+                        rows.append(
+                            dict(
+                                protocol=protocol, condition=shots, task=task, **result
+                            )
+                        )
     groups = report(rows)
     md = [
         f"# DSL bake-off ({args.mode})",
@@ -647,7 +663,7 @@ def main():
     data = json.dumps(
         dict(
             mode=args.mode,
-            model=api.model if api else None,
+            model=model,
             summary=groups,
             trials=rows,
         ),
