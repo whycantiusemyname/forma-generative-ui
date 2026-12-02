@@ -13,19 +13,28 @@ def build_request(api, prompt, turns, effort, web_mode="auto", attachments=None)
     headers = {"Accept": "text/event-stream", "Content-Type": "application/json"}
     parts = to_model_parts(attachments or (), provider)
     responses = provider in {"openai", "deepseek"}
+    user_indices = [i for i, turn in enumerate(turns) if turn["role"] == "user"]
+    attach_index = user_indices[-1] if user_indices else -1
     messages = []
     for index, turn in enumerate(turns):
         role, content = turn["role"], turn["content"]
-        extra = parts if index == len(turns) - 1 and role == "user" else []
+        extra = parts if index == attach_index else []
         if provider == "gemini":
-            messages.append({"role": "model" if role == "assistant" else role,
-                             "parts": [{"text": content}, *extra]})
-        elif extra:
-            block_type = "input_text" if responses else "text"
-            messages.append({"role": role, "content": [{"type": block_type, "text": content}, *extra]})
+            mapped = "model" if role == "assistant" else "user"
+            messages.append({"role": mapped, "parts": [{"text": content}, *extra]})
         else:
-            messages.append(dict(turn))
-    if parts and (not turns or turns[-1]["role"] != "user"):
+            if provider == "anthropic" and role == "developer":
+                mapped = "user"
+            elif provider == "ollama" and role == "developer":
+                mapped = "system"
+            else:
+                mapped = role
+            if extra:
+                block_type = "input_text" if responses else "text"
+                messages.append({"role": mapped, "content": [{"type": block_type, "text": content}, *extra]})
+            else:
+                messages.append({"role": mapped, "content": content})
+    if parts and attach_index < 0:
         messages.append({"role": "user", "parts" if provider == "gemini" else "content": parts})
     if responses:
         body = {"model": api.model, "store": False, "stream": True, "input": messages,

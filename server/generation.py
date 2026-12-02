@@ -233,6 +233,10 @@ def _model_turn(
         held = []
         provider = getattr(api, "provider", "openai")
         responses_api = provider in ("openai", "deepseek")
+        if web_mode == "on" and not responses_api:
+            raise RuntimeError(
+                f"{getattr(api, 'name', provider)} 暂不支持强制联网搜索，请切换为自动/关闭联网或使用 OpenAI / DeepSeek。"
+            )
         req_args = (
             api,
             catalog.instructions(names, final=attempt + 1 == max_attempts),
@@ -385,7 +389,14 @@ def _model_turn(
                     {"role": "developer", "content": feedback},
                 ]
                 return _model_turn(
-                    continuation, names, cancel, api, effort, web_mode, repair=True
+                    continuation,
+                    names,
+                    cancel,
+                    api,
+                    effort,
+                    web_mode,
+                    repair=True,
+                    attachments=attachments,
                 )
 
             return retry

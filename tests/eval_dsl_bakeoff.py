@@ -457,6 +457,7 @@ def live(api, protocol, task, shots, responses):
                             metrics[key] = None
                         else:
                             metrics[key] += usage[key]
+                    break
                 elif kind in ("error", "response.failed", "response.incomplete"):
                     raise RuntimeError("provider did not complete generation")
         if not completed:

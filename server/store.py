@@ -302,11 +302,24 @@ def computed_items(props):
     return []
 
 
+def valid_plot_point(value):
+    return (
+        isinstance(value, dict)
+        and value.keys() == {"x", "y"}
+        and all(
+            type(value[axis]) in (int, float)
+            and finite(value[axis])
+            and 0 <= value[axis] <= 100
+            for axis in ("x", "y")
+        )
+    )
+
+
 def validate_changes(nodes, changes):
     v2 = detect_protocol_version(nodes) == 2
     if not isinstance(changes, dict) or len(changes) > (180 if v2 else 160):
         raise ValueError("状态格式不正确。")
-    activities, writable, computed = {}, set(), set()
+    activities, plot_points, writable, computed = {}, set(), set(), set()
     for node in nodes:
         kind, p = node["type"], node["props"]
         bind = p.get("bind")
@@ -317,6 +330,14 @@ def validate_changes(nodes, changes):
             writable.add(bind)
             if activity:
                 activities[bind] = kind
+        if kind == "plot-surface":
+            point_key = bind if isinstance(bind, str) else (None if v2 else node["id"])
+            if isinstance(point_key, str):
+                plot_points.add(point_key)
+                writable.add(point_key)
+            for axis_bind in (p.get("xBind"), p.get("yBind")):
+                if isinstance(axis_bind, str):
+                    writable.add(axis_bind)
         if kind == "state":
             writable.update(state_values(p))
         elif kind == "computed":
@@ -330,6 +351,8 @@ def validate_changes(nodes, changes):
             valid = valid_activity_state(value) and (
                 ("rows" in value) == (activities[key] == "list")
             )
+        elif key in plot_points:
+            valid = valid_plot_point(value) or (v2 and valid_json(value))
         elif v2:
             valid = valid_json(value)
         else:

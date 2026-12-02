@@ -17,5 +17,5 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: python -m unittest discover -s tests
-      - run: node --test tests/runtime-v2.test.mjs tests/browser-host-v2.test.mjs tests/turn-actions.test.mjs tests/chart-bindings.test.mjs
+      - run: node --test tests/*.test.mjs
       - run: python tests/eval_dsl_bakeoff.py --mode dry-run
