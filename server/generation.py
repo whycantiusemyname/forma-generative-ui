@@ -227,7 +227,14 @@ def upstream(api, prompt, turns, effort, web_mode="auto"):
 def model_records(chat, mid, cancel, api, effort="low", web_mode="auto"):
     turns, prior = context_for(chat, mid)
     names = catalog.initial_names(turns[-1]["content"], prior)
-    for attempt in range(3):
+    return (yield from _model_turn(turns, names, cancel, api, effort, web_mode))
+
+
+def _model_turn(turns, names, cancel, api, effort, web_mode, repair=False):
+    max_attempts = 1 if repair else 3
+    for attempt in range(max_attempts):
+        if cancel.is_set():
+            return
         parser = Records()
         requested = None
         emitted = False
@@ -239,7 +246,7 @@ def model_records(chat, mid, cancel, api, effort="low", web_mode="auto"):
         held = []
         with upstream(
             api,
-            catalog.instructions(names, final=attempt == 2),
+            catalog.instructions(names, final=attempt + 1 == max_attempts),
             turns,
             effort,
             web_mode,
@@ -332,9 +339,22 @@ def model_records(chat, mid, cancel, api, effort="low", web_mode="auto"):
             if parser.skipped or parser.buffer.strip().startswith("{"):
                 yield "partial", None
             yield "complete", None
-            return
+            if repair:
+                return
+
+            def retry(feedback):
+                continuation = [
+                    *turns,
+                    {"role": "assistant", "content": raw},
+                    {"role": "developer", "content": feedback},
+                ]
+                return _model_turn(
+                    continuation, names, cancel, api, effort, web_mode, repair=True
+                )
+
+            return retry
         docs = catalog.expand(requested)
-        if attempt == 2:
+        if attempt + 1 == max_attempts:
             raise RuntimeError("这一轮未能完成组件选择，可以重试。")
         names = list(dict.fromkeys([*names, *docs]))
         requested_names = (
@@ -371,8 +391,8 @@ ACTION_FIELDS = {
     "toggle": ("target",),
     "reset": (),
     "push": ("target", "item"),
-    "remove": ("target", "byId"),
-    "update": ("target", "byId", "patch"),
+    "remove": ("target",),
+    "update": ("target", "patch"),
     "if": ("test", "then"),
     "copy": ("text",),
     "openUrl": ("url",),
@@ -405,6 +425,8 @@ def valid_actions(actions, count, depth=0):
         ):
             return False
         optional = {
+            "remove": ("byId", "where"),
+            "update": ("byId", "where"),
             "reset": ("targets",),
             "copy": ("notice",),
             "push": ("prepend",),
@@ -433,6 +455,18 @@ def valid_actions(actions, count, depth=0):
             )
         ):
             return False
+        if op in ("remove", "update"):
+            if ("byId" in action) == ("where" in action):
+                return False
+            if "where" in action:
+                predicate = action["where"]
+                if (
+                    not isinstance(predicate, str)
+                    or not predicate.strip()
+                    or len(predicate) > 2000
+                    or re.search(r"\b(?:__proto__|prototype|constructor)\b", predicate)
+                ):
+                    return False
         if op == "update" and not isinstance(action["patch"], dict):
             return False
         if op == "if" and not isinstance(action["test"], (str, bool)):
@@ -453,14 +487,6 @@ def valid_actions(actions, count, depth=0):
 
 
 LEGACY_EVENTS = {
-    "radio": ["change"],
-    "radio-group": ["change"],
-    "date": ["change"],
-    "date-picker": ["change"],
-    "segmented-control": ["change"],
-    "stepper": ["change"],
-    "color": ["change"],
-    "rating": ["change"],
     "chip-input": ["change"],
     "native-menu": ["change"],
 }
@@ -559,6 +585,18 @@ def schema_warning(key, spec, props):
     if "min" in spec and not spec["min"] <= value <= spec["max"]:
         return "属性值超出范围"
     return None
+
+
+def build_repair_feedback(diagnostics):
+    fields = ("nodeId", "field", "message")
+    issues = [
+        {key: str(d.get(key, ""))[:200] for key in fields} for d in diagnostics[:8]
+    ]
+    return (
+        "Regenerate the complete requested UI as parent-first NDJSON. "
+        "Correct these validation errors and include a visible node:\n"
+        + store.encode(issues)
+    )
 
 
 def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
@@ -678,9 +716,33 @@ def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
         note("node", kind)
         return "node", {"node": node}
 
+    def rounds():
+        nonlocal finished, ignored, intro, repaired
+        retry = yield from model_records(chat, mid, cancel, api, effort, web_mode)
+        diagnostics = [event for event in events if event["kind"] == "diagnostic"]
+        if (
+            finished
+            and not cancel.is_set()
+            and len(parents) == 1
+            and ignored
+            and diagnostics
+            and callable(retry)
+        ):
+            repaired = True
+            note("repair", "根据校验诊断自动修复")
+            emit("repair", {"event": events[-1]})
+            finished, ignored, intro = False, 0, ""
+            nodes.clear()
+            declared.clear()
+            meta_ids.clear()
+            store.save_reply(mid, intro, nodes, events)
+            emit("linked", {"text": intro, "nodes": []})
+            yield from retry(build_repair_feedback(diagnostics))
+
+    repaired = False
     note("start", "请求模型", model=api.model, webMode=web_mode)
     try:
-        for kind, value in model_records(chat, mid, cancel, api, effort, web_mode):
+        for kind, value in rounds():
             if kind == "preview":
                 out = accept(value, preview=True)
                 if out:
@@ -736,7 +798,7 @@ def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
             status = "stopped"
         elif not finished:
             status, error = "interrupted", "连接提前结束，可以重试这一轮。"
-        elif not intro and len(parents) == 1:
+        elif (repaired or not intro) and len(parents) == 1:
             status, error = "error", "这一轮没有得到可显示的组件，可以重试。"
         if ignored and status == "done":
             error = "部分不完整或不支持的组件已略过。"
