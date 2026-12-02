@@ -332,6 +332,7 @@ function resetKeys(n, defaults, writableKeys) {
   else if (!n.props?.on && !writableKeys) keys.push(n.id);
   if (n.type === "chart" && n.props?.layout === "explorer")
     keys.push(...Object.keys(chartDefaults(n.id, n.props, n.children)));
+  if (n.type === "plot-surface") keys.push(n.props.xBind, n.props.yBind);
   function collectTargets(actions) {
     for (const action of Array.isArray(actions) ? actions : [actions]) {
       if (typeof action?.target === "string") keys.push(action.target);
@@ -364,6 +365,7 @@ function ControlledPart({ n, ctx }) {
   const change = (next) => {
     const untilRevision = ctx.dispatchAction(n, "change", next);
     if (untilRevision) setDraft({ untilRevision, value: next });
+    return untilRevision;
   };
   return <PartView n={n} ctx={ctx} controlled={{ value, change }} />;
 }
@@ -410,6 +412,33 @@ function TextField({ p, multiline, value, change }) {
         }}
       />
     </label>
+  );
+}
+
+function Flashcard({ p, flipped, onFlip }) {
+  const cardKey = String(p.front ?? "") + "\0" + String(p.back ?? "");
+  const previous = useRef(cardKey);
+  const showBack = previous.current === cardKey && flipped;
+  useLayoutEffect(() => {
+    if (previous.current === cardKey) return;
+    previous.current = cardKey;
+    if (flipped) onFlip(false);
+  }, [cardKey, flipped, onFlip]);
+  return (
+    <button
+      type="button"
+      className={"flashcard " + (showBack ? "flipped" : "")}
+      aria-pressed={showBack}
+      disabled={p.disabled}
+      onClick={() => onFlip(!showBack)}
+    >
+      <small>
+        <FlipHorizontal2 size={15} />
+        {showBack ? "答案" : "问题"}
+      </small>
+      <strong>{str(showBack ? p.back : p.front)}</strong>
+      <span>点击翻面</span>
+    </button>
   );
 }
 
@@ -1021,20 +1050,7 @@ function PartView({ n, ctx, controlled }) {
       break;
     }
     case "flashcard":
-      view = (
-        <button
-          type="button"
-          className={"flashcard " + (get(false) ? "flipped" : "")}
-          onClick={() => change(!get(false))}
-        >
-          <small>
-            <FlipHorizontal2 size={15} />
-            {get(false) ? "答案" : "问题"}
-          </small>
-          <strong>{str(get(false) ? p.back : p.front)}</strong>
-          <span>点击翻面</span>
-        </button>
-      );
+      view = <Flashcard p={p} flipped={!!get(p.flipped ?? false)} onFlip={change} />;
       break;
     default: {
       const props = {

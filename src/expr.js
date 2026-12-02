@@ -154,7 +154,56 @@ Object.assign(functions, {
   string: (x) => String(x ?? ""),
   bool: Boolean,
 });
-const higher = new Set(["count", "filter", "some", "every", "find"]);
+const higher = new Set(["count", "filter", "some", "every", "find", "map", "sum", "sortBy"]);
+export function arrowScope(arrow, env, row, index) {
+  const bindings = Object.getOwnPropertyDescriptors(env);
+  arrow.params.forEach((param, i) => {
+    bindings[param.name] = { value: i === 0 ? row : index, enumerable: true };
+  });
+  return Object.defineProperties(Object.create(null), bindings);
+}
+function checkArray(rows) {
+  if (!Array.isArray(rows) || rows.length > 500) throw Error("需要最多 500 项的数组");
+}
+function sequence(name, args, budget) {
+  const [a, b, c] = args;
+  if (name === "slice" && [2, 3].includes(args.length)) {
+    if (typeof a !== "string") checkArray(a);
+    if (!Number.isSafeInteger(b) || (args.length === 3 && !Number.isSafeInteger(c)))
+      throw Error("切片下标需要整数");
+    const result = a.slice(b, c);
+    charge(budget, result.length);
+    return result;
+  }
+  if (name === "at" && args.length === 2 && Number.isSafeInteger(b)) {
+    checkArray(a);
+    return a.at(b);
+  }
+  if (name === "concat" && args.length === 2) {
+    if (typeof a === "string" && typeof b === "string") {
+      charge(budget, a.length + b.length);
+      return a + b;
+    }
+    checkArray(a);
+    checkArray(b);
+    if (a.length + b.length > 500) throw Error("拼接超过 500 项");
+    charge(budget, a.length + b.length);
+    return [...a, ...b];
+  }
+  if (name === "join" && [1, 2].includes(args.length)) {
+    checkArray(a);
+    const sep = args.length === 1 ? "," : b;
+    if (typeof sep !== "string") throw Error("分隔符需要字符串");
+    charge(budget, Math.max(0, a.length - 1) * sep.length);
+    return a.map(item => {
+      if (item != null && typeof item === "object") throw Error("join 需要标量元素");
+      const text = String(item ?? "");
+      charge(budget, text.length);
+      return text;
+    }).join(sep);
+  }
+  throw Error("集合函数参数无效");
+}
 function member(object, key) {
   if (!["string", "number"].includes(typeof key) || reserved.has(String(key)))
     throw Error("不允许的属性");
@@ -223,18 +272,44 @@ export function evaluate(ast, env, ctx = { budget: newBudget() }, depth = 0) {
         return (
           String(args.length ? next(args[0]) : "id") + "-" + crypto.randomUUID()
         );
+      if (["at", "slice", "join", "concat"].includes(name))
+        return sequence(name, args.map(next), ctx.budget);
       if (higher.has(name)) {
         const rows = next(args[0]),
           arrow = args[1];
         if (!Array.isArray(rows)) throw Error("集合函数需要数组");
         if (name === "count" && args.length === 1) return rows.length;
-        if (args.length !== 2 || arrow?.type !== "ArrowFunctionExpression")
-          break;
-        const predicate = (row, i) => {
-          const scope = { ...env, [arrow.params[0].name]: row };
-          if (arrow.params[1]) scope[arrow.params[1].name] = i;
-          return evaluate(arrow.body, scope, ctx, depth + 1);
+        if (["map", "sum", "sortBy"].includes(name)) checkArray(rows);
+        const add = (total, v) => {
+          charge(ctx.budget);
+          return total + (Number.isFinite(v) ? v : 0);
         };
+        if (name === "sum" && args.length === 1) return rows.reduce(add, 0);
+        if ((args.length !== 2 && !(name === "sortBy" && args.length === 3)) ||
+            arrow?.type !== "ArrowFunctionExpression") break;
+        const predicate = (row, i) =>
+          evaluate(arrow.body, arrowScope(arrow, env, row, i), ctx, depth + 1);
+        if (name === "sum")
+          return rows.reduce((total, row, i) => add(total, predicate(row, i)), 0);
+        if (name === "map") return rows.map((row, i) => {
+          const value = predicate(row, i);
+          chargeResult(value, ctx.budget);
+          return value;
+        });
+        if (name === "sortBy") {
+          const sign = args[2] && next(args[2]) === "desc" ? -1 : 1;
+          const keyed = rows.map((row, i) => {
+            const key = predicate(row, i);
+            if (!Number.isFinite(key) && typeof key !== "string") throw Error("排序键需要数字或字符串");
+            return { row, key };
+          });
+          keyed.sort(({key: a}, {key: b}) => {
+            charge(ctx.budget);
+            if (typeof a !== typeof b) return typeof a === "number" ? -sign : sign;
+            return a < b ? -sign : a > b ? sign : 0;
+          });
+          return keyed.map(entry => entry.row);
+        }
         return name === "count"
           ? rows.filter(predicate).length
           : rows[name](predicate);
