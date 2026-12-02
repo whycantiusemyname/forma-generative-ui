@@ -33,14 +33,16 @@ FOCUSED = json.loads((HERE / "schema.json").read_text(encoding="utf-8"))
 SCHEMA = {name: {"legacy": True} for name in COMPONENTS}
 SCHEMA.update(FOCUSED)
 GROUPS["dynamic"] = ["protocol", "state", "computed", "group", "each"]
-DYNAMIC = """Start with root protocol(version:2), state(values object or name/initial),
-then computed(items:[{name,expr}] in dependency order). Put declarations before visual nodes.
-Use top-level when for visibility, group for transparent children, each(in,as,key,index?,source?)
-with a stable business ID. Example props: {"in":"{{sensors}}","as":"sensor","key":"{{sensor.id}}","source":"sensors"}.
-Use on.change/click/submit with an action or ordered actions, e.g. {"on":{"change":{"op":"set","target":"threshold","value":"{{$value}}"}}}.
-Use len, filter, count, find, some, every and includes; filter(sensors, s => s.value > threshold) returns a list. uid() is event-only.
-Actions: set(target,value), toggle(target), reset(targets?), push(target,item), remove(target,byId),
-update(target,byId,patch), if(test,then,else?), copy(text), openUrl(url), send(message), toast(text)."""
+DYNAMIC = """Declare root protocol, state and computed before visual nodes. Example (NDJSON):
+{"id":"p","parent":"root","type":"protocol","props":{"version":2}}
+{"id":"s","parent":"root","type":"state","props":{"values":{"edit":false,"rows":[{"id":"a","name":"A"}]}}}
+{"id":"c","parent":"root","type":"computed","props":{"items":[{"name":"visible","expr":"{{filter(rows,r => r.id != '')}}"}]}}
+{"id":"switch","type":"toggle","props":{"bind":"edit","label":"Edit"}}
+{"id":"loop","type":"each","when":"{{edit}}","props":{"in":"{{visible}}","as":"r","key":"{{r.id}}","source":"rows"}}
+{"id":"name","parent":"loop","type":"input","props":{"value":"{{r.name}}","on":{"change":{"op":"update","target":"rows","byId":"{{r.id}}","patch":{"name":"{{$value}}"}}}}}
+{"id":"del","parent":"loop","type":"button","props":{"label":"Delete","on":{"click":{"op":"remove","target":"rows","byId":"{{r.id}}"}}}}
+group is transparent; each supports index. Event actions run in order. Use len/filter/count/find/some/every/includes/map/sum/sortBy/slice/join. For update/remove select byId or a where predicate. uid() is event-only.
+Actions: set(target,value), toggle(target), reset(targets?), push(target,item), if(test,then,else?), copy(text), openUrl(url), send(message), toast(text)."""
 
 
 def signature(name, schema):
@@ -56,7 +58,7 @@ def signature(name, schema):
 COMPONENTS.update({name: signature(name, schema) for name, schema in FOCUSED.items()})
 PROTOCOL = (HERE / "protocol.txt").read_text(encoding="utf-8").strip()
 ROUTES = [
-    (r"动态列表|筛选|监控|增删|表单|联动|crud|dynamic list|filter|monitor|form", "dynamic"),
+    (r"动态列表|筛选|监控|增删|表单|联动|crud|dynamic list|filter|monitor|\bforms?\b", "dynamic"),
     (r"\bsvg\b|矢量|插画|插图|示意图|画一|画个|画张|手绘|绘制|贺卡|生日礼物|illustration|vector drawing", "svg vector"),
     (r"测验|出.{0,3}题|选择题|quiz|trivia|flash.?card|记忆卡|抽认卡", "quiz flashcard"),
     (r"颜色|配色|混色|灰度|rgb|colou?r|色块", "swatch color slider stat"),
