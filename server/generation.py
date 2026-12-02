@@ -80,21 +80,6 @@ def summarize_v2(nodes, saved, budget):
             for branch in ("then", "else"):
                 yield from targets(action.get(branch, []))
 
-    for node in nodes:
-        brief = {k: node[k] for k in ("id", "parent", "type", "when") if k in node}
-        p = node["props"]
-        if node["type"] == "each":
-            brief["each"] = p
-        if "bind" in p:
-            brief["bind"] = p["bind"]
-        if "on" in p:
-            brief["on"] = {
-                event: list(targets(actions)) for event, actions in p["on"].items()
-            }
-        summary["nodes"].append(brief)
-        if not fits():
-            summary["nodes"].pop()
-            break
     for name in computed:
         summary["computed"].append(name)
         if not fits():
@@ -118,6 +103,21 @@ def summarize_v2(nodes, saved, budget):
             samples[key] = value
         if not fits():
             del summary["state"][key], samples[key]
+            break
+    for node in nodes:
+        brief = {k: node[k] for k in ("id", "parent", "type", "when") if k in node}
+        p = node["props"]
+        if node["type"] == "each":
+            brief["each"] = p
+        if "bind" in p:
+            brief["bind"] = p["bind"]
+        if "on" in p:
+            brief["on"] = {
+                event: list(targets(actions)) for event, actions in p["on"].items()
+            }
+        summary["nodes"].append(brief)
+        if not fits():
+            summary["nodes"].pop()
             break
     for key, sample in samples.items():
         info = summary["state"][key]
@@ -452,6 +452,26 @@ def valid_actions(actions, count, depth=0):
     return True
 
 
+LEGACY_EVENTS = {
+    "radio": ["change"],
+    "radio-group": ["change"],
+    "date": ["change"],
+    "date-picker": ["change"],
+    "segmented-control": ["change"],
+    "stepper": ["change"],
+    "color": ["change"],
+    "rating": ["change"],
+    "chip-input": ["change"],
+    "native-menu": ["change"],
+}
+
+
+def allowed_events(kind):
+    if kind in catalog.FOCUSED:
+        return catalog.FOCUSED[kind].get("events", [])
+    return LEGACY_EVENTS.get(kind, [])
+
+
 def normalize_control(kind, props, declared):
     """Return an invalid field, or commit the declaration after all checks pass."""
     if kind == "protocol" and (
@@ -500,9 +520,7 @@ def normalize_control(kind, props, declared):
         return "name"
     if "on" in props:
         on = props["on"]
-        allowed = catalog.FOCUSED.get(kind, {}).get(
-            "events", ["change", "click", "submit"]
-        )
+        allowed = allowed_events(kind)
         if (
             not isinstance(on, dict)
             or not on
@@ -625,7 +643,8 @@ def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
             node["when"] = item.get("when", condition)
         if preview:
             if (
-                kind in store.META
+                meta_ids
+                or kind in store.META
                 or kind in ("each", "group")
                 or "when" in node
                 or "on" in props

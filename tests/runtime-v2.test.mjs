@@ -270,3 +270,326 @@ test("metadata children stay out of the tree and explicit defaults override decl
   );
   assert.equal(view.diagnostics.length, 2);
 });
+
+test("B1: lossless protocol-JSON validation rejects undefined in top-level, nested object, and array patches", () => {
+  const mkNodes = (actions) => [
+    { type: "protocol", id: "p", parent: "root", props: { version: 2 } },
+    {
+      type: "state",
+      id: "st",
+      parent: "root",
+      props: { values: { row: {}, note: "old", items: [{ id: "a", v: 1 }] } },
+    },
+    {
+      type: "button",
+      id: "go",
+      parent: "root",
+      props: { label: "Go", on: { click: actions } },
+    },
+  ];
+  for (const actions of [
+    [
+      { op: "set", target: "note", value: "{{row.note}}" },
+      { op: "send", message: "saved" },
+    ],
+    [
+      { op: "update", target: "items", byId: "a", patch: { extra: "{{row.missing}}" } },
+      { op: "toast", text: "ok" },
+    ],
+    [
+      { op: "push", target: "items", item: { id: "b", bad: "{{row.missing}}" } },
+      { op: "send", message: "saved" },
+    ],
+    [{ op: "set", target: "items", value: "{{[1, row.missing]}}" }],
+  ]) {
+    const res = executeAction({
+      nodes: mkNodes(actions),
+      templateId: "go",
+      event: "click",
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.patch, null);
+    assert.deepEqual(res.hostOps, []);
+  }
+  for (const badVal of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const res = executeAction({
+      nodes: mkNodes([
+        { op: "set", target: "note", value: "{{$value}}" },
+        { op: "send", message: "saved" },
+      ]),
+      templateId: "go",
+      event: "click",
+      value: badVal,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.patch, null);
+    assert.deepEqual(res.hostOps, []);
+  }
+});
+
+test("M1: visible window rows 1..100 remain editable/deletable at 100, 101, and 200 rows; >100 rejected", () => {
+  const mkRows = (count) =>
+    Array.from({ length: count }, (_, i) => ({ id: "r" + (i + 1), v: i + 1 }));
+  const listNodes = [
+    { type: "protocol", id: "p", parent: "root", props: { version: 2 } },
+    { type: "state", id: "st", parent: "root", props: { values: { rows: [] } } },
+    {
+      type: "each",
+      id: "loop",
+      parent: "root",
+      props: { in: "{{rows}}", as: "r", key: "{{r.id}}", source: "rows" },
+    },
+    {
+      type: "button",
+      id: "inc",
+      parent: "loop",
+      props: {
+        label: "+1",
+        on: {
+          click: {
+            op: "update",
+            target: "rows",
+            byId: "{{r.id}}",
+            patch: { v: "{{r.v + 1}}" },
+          },
+        },
+      },
+    },
+    {
+      type: "button",
+      id: "del",
+      parent: "loop",
+      props: {
+        label: "Del",
+        on: { click: { op: "remove", target: "rows", byId: "{{r.id}}" } },
+      },
+    },
+  ];
+  for (const total of [100, 101, 200]) {
+    const state = { rows: mkRows(total) };
+    const first = executeAction({
+      nodes: listNodes,
+      state,
+      instanceId: "inc::r1",
+      templateId: "inc",
+      keyChain: ["r1"],
+      event: "click",
+    });
+    assert.equal(first.ok, true, `total=${total} row 1 edit failed: ${first.error}`);
+    assert.equal(first.patch.rows[0].v, 2);
+
+    const hundredth = executeAction({
+      nodes: listNodes,
+      state,
+      instanceId: "del::r100",
+      templateId: "del",
+      keyChain: ["r100"],
+      event: "click",
+    });
+    assert.equal(hundredth.ok, true, `total=${total} row 100 delete failed: ${hundredth.error}`);
+    assert.equal(hundredth.patch.rows.length, total - 1);
+
+    if (total > 100) {
+      const outside = executeAction({
+        nodes: listNodes,
+        state,
+        instanceId: "inc::r101",
+        templateId: "inc",
+        keyChain: ["r101"],
+        event: "click",
+      });
+      assert.equal(outside.ok, false);
+      assert.equal(outside.patch, null);
+    }
+  }
+});
+
+test("M2: multi-step row transaction reads updated row object and rejects referencing a deleted row", () => {
+  const mkLoopNodes = (actions) => [
+    { type: "protocol", id: "p", parent: "root", props: { version: 2 } },
+    {
+      type: "state",
+      id: "st",
+      parent: "root",
+      props: {
+        values: {
+          onlyZero: true,
+          rows: [{ id: "r1", v: 0 }],
+        },
+      },
+    },
+    {
+      type: "computed",
+      id: "cp",
+      parent: "root",
+      props: {
+        items: [
+          {
+            name: "shown",
+            expr: "{{filter(rows, r => onlyZero ? r.v === 0 : true)}}",
+          },
+        ],
+      },
+    },
+    {
+      type: "each",
+      id: "loop",
+      parent: "root",
+      props: { in: "{{shown}}", as: "r", key: "{{r.id}}", source: "rows" },
+    },
+    {
+      type: "button",
+      id: "act",
+      parent: "loop",
+      props: { label: "Act", on: { click: actions } },
+    },
+  ];
+
+  // update -> if -> send reads updated r.v === 1 even though row left filtered `shown`
+  const updated = executeAction({
+    nodes: mkLoopNodes([
+      { op: "update", target: "rows", byId: "{{r.id}}", patch: { v: 1 } },
+      {
+        op: "if",
+        test: "{{r.v === 1}}",
+        then: [{ op: "send", message: "新值={{r.v}}" }],
+        else: [{ op: "toast", text: "旧值={{r.v}}" }],
+      },
+    ]),
+    instanceId: "act::r1",
+    templateId: "act",
+    keyChain: ["r1"],
+    event: "click",
+  });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.patch.rows[0].v, 1);
+  assert.deepEqual(updated.hostOps, [{ op: "send", message: "新值=1" }]);
+
+  // remove -> referencing deleted row fails atomically with zero patch/hostOps
+  const deletedRef = executeAction({
+    nodes: mkLoopNodes([
+      { op: "remove", target: "rows", byId: "{{r.id}}" },
+      { op: "toast", text: "{{r.v}}" },
+    ]),
+    instanceId: "act::r1",
+    templateId: "act",
+    keyChain: ["r1"],
+    event: "click",
+  });
+  assert.equal(deletedRef.ok, false);
+  assert.equal(deletedRef.patch, null);
+  assert.deepEqual(deletedRef.hostOps, []);
+
+  // remove -> static toast without referencing deleted row succeeds
+  const deletedClean = executeAction({
+    nodes: mkLoopNodes([
+      { op: "remove", target: "rows", byId: "{{r.id}}" },
+      { op: "toast", text: "已移除" },
+    ]),
+    instanceId: "act::r1",
+    templateId: "act",
+    keyChain: ["r1"],
+    event: "click",
+  });
+  assert.equal(deletedClean.ok, true);
+  assert.deepEqual(deletedClean.patch.rows, []);
+  assert.deepEqual(deletedClean.hostOps, [{ op: "toast", text: "已移除" }]);
+});
+
+test("M3: v2 defaults exclude undeclared controlled widget IDs on golden sensors fixture", () => {
+  const view = evaluateTree({ nodes });
+  assert.deepEqual(
+    Object.keys(view.defaults).sort(),
+    ["draftName", "filter", "sensors", "threshold"],
+  );
+  assert.deepEqual(
+    [...view.writableKeys].sort(),
+    ["draftName", "filter", "sensors", "threshold"],
+  );
+});
+
+test("M4: v2 form on.submit re-validates submitter button against latest state", () => {
+  const formNodes = [
+    { type: "protocol", id: "p", parent: "root", props: { version: 2 } },
+    { type: "state", id: "st", parent: "root", props: { values: { note: "abc" } } },
+    {
+      type: "form",
+      id: "f1",
+      parent: "root",
+      props: {
+        on: { submit: { op: "send", message: "提交：{{note}}" } },
+      },
+    },
+    {
+      type: "input",
+      id: "f1_in",
+      parent: "f1",
+      props: {
+        label: "备注",
+        required: true,
+        value: "{{note}}",
+        on: { change: { op: "set", target: "note", value: "{{$value}}" } },
+      },
+    },
+    {
+      type: "button",
+      id: "f1_btn",
+      parent: "f1",
+      props: {
+        label: "提交",
+        submit: true,
+        disabled: "{{len(trim(note)) < 5}}",
+      },
+    },
+    {
+      type: "button",
+      id: "other_btn",
+      parent: "root",
+      props: { label: "外部按钮", submit: true },
+    },
+  ];
+  // Non-empty "abc" passes HTML required, but violates business disabled rule -> must block!
+  const blockedExplicit = executeAction({
+    nodes: formNodes,
+    state: { note: "abc" },
+    instanceId: "f1",
+    templateId: "f1",
+    submitterId: "f1_btn",
+    event: "submit",
+  });
+  assert.equal(blockedExplicit.ok, false);
+  assert.deepEqual(blockedExplicit.hostOps, []);
+
+  // Even without explicit submitterId, single submit:true child button is re-checked
+  const blockedImplicit = executeAction({
+    nodes: formNodes,
+    state: { note: "abc" },
+    instanceId: "f1",
+    templateId: "f1",
+    event: "submit",
+  });
+  assert.equal(blockedImplicit.ok, false);
+
+  // Submitter belonging to outside the form is rejected
+  const wrongSubmitter = executeAction({
+    nodes: formNodes,
+    state: { note: "abcdef" },
+    instanceId: "f1",
+    templateId: "f1",
+    submitterId: "other_btn",
+    event: "submit",
+  });
+  assert.equal(wrongSubmitter.ok, false);
+
+  // Valid length passes and emits send hostOp
+  const ok = executeAction({
+    nodes: formNodes,
+    state: { note: "abcdef" },
+    instanceId: "f1",
+    templateId: "f1",
+    submitterId: "f1_btn",
+    event: "submit",
+  });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.hostOps, [{ op: "send", message: "提交：abcdef" }]);
+});

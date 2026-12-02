@@ -273,9 +273,11 @@ export function resolveTemplate(
     const run = (source) => {
       try {
         const result = evaluate(parse(source), scope, ctx);
-        return typeof result === "number" && !Number.isFinite(result)
-          ? null
-          : result;
+        if (typeof result === "number" && !Number.isFinite(result)) {
+          if (ctx.phase === "event") throw Error("状态值必须是有限数字");
+          return null;
+        }
+        return result;
       } catch (e) {
         if (!ctx.warn || e instanceof BudgetError) throw e;
         ctx.warn(e.message);

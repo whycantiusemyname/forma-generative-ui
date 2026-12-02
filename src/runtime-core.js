@@ -53,7 +53,7 @@ const optionInputs = new Set([
   "flight-search-preference",
   "flight-results-filter-control",
 ]);
-function defaultsFor(nodes, declared) {
+function defaultsFor(nodes, declared, version = 1) {
   const defaults = Object.assign(Object.create(null), declared);
   const children = new Map();
   for (const n of nodes) {
@@ -63,7 +63,7 @@ function defaultsFor(nodes, declared) {
   for (const n of nodes) {
     const p = n.props || {},
       kind = canonical(n.type),
-      key = p.bind || n.id;
+      key = version === 2 ? p.bind : p.bind || n.id;
     if (kind === "chart" && p.layout === "explorer") {
       for (const [name, value] of Object.entries(
         chartDefaults(n.id, p, children.get(n.id)),
@@ -292,7 +292,7 @@ export function compileIR(nodes = []) {
 }
 
 export function computeEnv(ir, state = {}, extra = {}, budget = newBudget()) {
-  const defaults = defaultsFor(ir.visualNodes, ir.stateDecls);
+  const defaults = defaultsFor(ir.visualNodes, ir.stateDecls, ir.version);
   const values = { ...defaults, ...state },
     computed = Object.create(null);
   const env = {
@@ -384,6 +384,7 @@ export function evaluateTree({
     settled,
     roots: [],
     defaults: {},
+    writableKeys: [...ir.writableKeys],
     computed: {},
     diagnostics: [],
     warnings: [],
@@ -495,10 +496,77 @@ function locate(ir, base, id, chain, ctx) {
 }
 const strictContext = (budget) => ({
   budget,
-  report: (msg) => {
-    throw Error(msg);
+  report: (msg, level = "error") => {
+    if (level !== "warning") throw Error(msg);
   },
 });
+
+function utf8ByteLength(str) {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function assertProtocolJson(value, depth = 0, seen = new Set()) {
+  if (depth > 6) throw Error("状态嵌套层级超过限制");
+  if (value === null || typeof value === "boolean") return;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw Error("状态值必须是有限数字");
+    return;
+  }
+  if (typeof value === "string") {
+    if (value.length > 4000) throw Error("状态字符串超过长度限制");
+    return;
+  }
+  if (typeof value !== "object")
+    throw Error("状态值无法无损序列化为 JSON");
+  if (seen.has(value)) throw Error("状态值不能包含循环引用");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (value.length > 200) throw Error("状态数组最多 200 项");
+      for (let i = 0; i < value.length; i++) {
+        if (!(i in value)) throw Error("状态数组不能包含空位");
+        assertProtocolJson(value[i], depth + 1, seen);
+      }
+      return;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null)
+      throw Error("状态值必须是普通 JSON 对象");
+    const keys = Object.keys(value);
+    if (keys.length > 64) throw Error("状态对象键数超过限制");
+    for (const k of keys) {
+      if (reserved.has(k) || k.length > 128)
+        throw Error("状态对象包含非法键名 " + k);
+      assertProtocolJson(value[k], depth + 1, seen);
+    }
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function findImplicitSubmitter(ir, formNode) {
+  const found = [];
+  function walk(node) {
+    for (const child of ir.childrenOf.get(node) || []) {
+      if (child.type === "form") continue;
+      if (canonical(child.type) === "button" && child.props?.submit === true)
+        found.push(child);
+      walk(child);
+    }
+  }
+  walk(formNode);
+  return found.length === 1 ? found[0] : null;
+}
 
 export function resolveTurnSubmission({
   nodes = [],
@@ -541,6 +609,7 @@ export function executeAction({
   state = {},
   instanceId = "",
   templateId = "",
+  submitterId = "",
   keyChain = [],
   event = "click",
   value,
@@ -557,13 +626,27 @@ export function executeAction({
       throw Error("声明或派生表达式无效");
     if (instanceId && templateId && instanceId.split("::")[0] !== templateId)
       throw Error("实例模板不匹配");
-    const { target, locals } = locate(
+    const located = locate(
       ir,
       base.env,
       instanceId || templateId,
       keyChain,
       ctx,
     );
+    const { target, ancestors, chain: targetChain } = located;
+    if (event === "submit" && canonical(target.type) === "form") {
+      const effectiveSubmitter =
+        submitterId ||
+        (() => {
+          const btn = findImplicitSubmitter(ir, target);
+          return btn ? encodeInstanceId(btn.id, targetChain) : "";
+        })();
+      if (effectiveSubmitter) {
+        const submit = locate(ir, base.env, effectiveSubmitter, targetChain, ctx);
+        if (!submit.ancestors.includes(target))
+          throw Error("提交按钮不属于该表单");
+      }
+    }
     const events = target.props?.on;
     if (!events || !Object.hasOwn(events, event))
       throw Error("未定义事件 " + event);
@@ -573,19 +656,84 @@ export function executeAction({
     let dirty = false,
       steps = 0,
       sent = false;
-    const scope = { ...base.env, ...locals, $value: value };
+    const eachAncestors = ancestors.filter((n) => n.type === "each");
+    let liveLocals = { ...located.locals };
+    let deletedLocalKeys = new Set();
+
+    function refreshEnv() {
+      if (!dirty) return;
+      base = computeEnv(ir, draft, { t: time }, budget);
+      if (base.diagnostics.some((d) => d.level === "error"))
+        throw Error("派生表达式无效");
+      deletedLocalKeys = new Set();
+      if (eachAncestors.length) {
+        let nextLocals = {},
+          loopScope = base.env,
+          depth = 0;
+        for (const eachNode of eachAncestors) {
+          const p = eachNode.props || {};
+          const key = targetChain[depth++];
+          const indexName = p.index || "$index";
+          const matches = iterations(eachNode, loopScope, ctx).filter(
+            (row) => row.key.trim() && row.key === String(key),
+          );
+          if (matches.length === 1) {
+            nextLocals = { ...nextLocals, ...matches[0].locals };
+            loopScope = { ...base.env, ...nextLocals };
+            continue;
+          }
+          const sourceRows =
+            typeof p.source === "string"
+              ? Object.hasOwn(draft, p.source)
+                ? draft[p.source]
+                : base.defaults[p.source]
+              : null;
+          if (Array.isArray(sourceRows)) {
+            const foundIdx = sourceRows.findIndex(
+              (item) => item != null && String(item.id ?? "") === String(key),
+            );
+            const foundCount = sourceRows.filter(
+              (item) => item != null && String(item.id ?? "") === String(key),
+            ).length;
+            if (foundIdx >= 0 && foundCount === 1) {
+              nextLocals = {
+                ...nextLocals,
+                [p.as]: sourceRows[foundIdx],
+                [indexName]: foundIdx,
+              };
+              loopScope = { ...base.env, ...nextLocals };
+              continue;
+            }
+          }
+          deletedLocalKeys.add(p.as);
+          deletedLocalKeys.add(indexName);
+        }
+        liveLocals = nextLocals;
+      }
+      dirty = false;
+    }
+
+    const scope = { ...base.env, $value: value };
     for (const key of ir.computedKeys) {
-      if (Object.hasOwn(locals, key)) continue;
+      if (Object.hasOwn(located.locals, key)) continue;
       Object.defineProperty(scope, key, {
         enumerable: true,
+        configurable: true,
         get() {
-          if (dirty) {
-            base = computeEnv(ir, draft, { t: time }, budget);
-            if (base.diagnostics.some((d) => d.level === "error"))
-              throw Error("派生表达式无效");
-            dirty = false;
-          }
+          refreshEnv();
           return base.computed[key];
+        },
+      });
+    }
+    for (const localKey of Object.keys(located.locals)) {
+      Object.defineProperty(scope, localKey, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          refreshEnv();
+          if (deletedLocalKeys.has(localKey))
+            throw Error("当前循环项已被移除，后续步骤无法再引用");
+          return liveLocals[localKey];
         },
       });
     }
@@ -597,8 +745,9 @@ export function executeAction({
         (ir.version === 2 && !ir.writableKeys.has(key))
       )
         throw Error("不可写的状态键 " + key);
+      assertProtocolJson(v);
       patch[key] = draft[key] = v;
-      if (!Object.hasOwn(locals, key)) scope[key] = v;
+      if (!Object.hasOwn(located.locals, key)) scope[key] = v;
       dirty = true;
     }
     function run(actions, depth = 0) {
@@ -700,6 +849,9 @@ export function executeAction({
       }
     }
     run(events[event]);
+    for (const v of Object.values(patch)) assertProtocolJson(v);
+    if (utf8ByteLength(JSON.stringify({ changes: patch })) > 128000)
+      throw Error("状态补丁超过大小限制");
     return { ok: true, patch, nextState: draft, hostOps, diagnostics };
   } catch (err) {
     return {

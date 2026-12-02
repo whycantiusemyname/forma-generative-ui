@@ -345,11 +345,12 @@ export function FragmentView({ n, kids, value, change, renderChild, ctx }) {
             e.preventDefault();
             const button = e.nativeEvent.submitter;
             if (disabled || button?.disabled) return;
-            if (action) ctx.dispatchAction(n, "submit", undefined);
+            const submitterId = button?.closest('[data-component="button"]')?.dataset.node;
+            if (action) ctx.dispatchAction(n, "submit", undefined, { submitterId });
             else if (sends) {
               ctx.issueTurn(
                 n.id,
-                button?.closest('[data-component="button"]')?.dataset.node,
+                submitterId,
                 n.keyChain || [],
               );
             } else {

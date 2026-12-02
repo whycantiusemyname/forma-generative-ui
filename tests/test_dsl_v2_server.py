@@ -269,3 +269,65 @@ class ServerTests(unittest.TestCase):
                 before = raw_state()
                 self.assertEqual(request(changes), 400)
                 self.assertEqual(raw_state(), before)
+
+    def test_review_minors_events_budget_and_v2_preview(self):
+        # Minor 1: non-interactive legacy components reject `on`, wired legacy controls allow `change`
+        records = [
+            NODES[0],
+            NODES[1],
+            {
+                "id": "bad_callout",
+                "parent": "root",
+                "type": "callout",
+                "props": {"text": "hi", "on": {"click": {"op": "toast", "text": "x"}}},
+            },
+            {
+                "id": "ok_radio",
+                "parent": "root",
+                "type": "radio",
+                "props": {
+                    "label": "选",
+                    "options": ["a", "b"],
+                    "on": {"change": {"op": "set", "target": "filter", "value": "{{$value}}"}},
+                },
+            },
+        ]
+        msg = self.receive(records)
+        accepted_ids = [n["id"] for n in msg["nodes"]]
+        self.assertNotIn("bad_callout", accepted_ids)
+        self.assertIn("ok_radio", accepted_ids)
+        self.assertTrue(
+            any(
+                e.get("kind") == "diagnostic" and e.get("nodeId") == "bad_callout"
+                for e in msg["events"]
+            )
+        )
+
+        # Minor 2: summarize_v2 reserves state keys & computed names even with huge template
+        big_nodes = list(NODES[:3]) + [
+            {"id": f"c{i}", "parent": "root", "type": "text", "props": {"text": "x" * 20}}
+            for i in range(120)
+        ]
+        summary = generation.summarize_v2(big_nodes, {"threshold": 70}, 900)
+        self.assertIn("threshold", summary["state"])
+        self.assertIn("sensors", summary["state"])
+        self.assertIn("alertCount", summary["computed"])
+
+        # Minor 3: v2 stream suppresses speculative partial text previews before record closes
+        v2_stream = [
+            ("item", NODES[0]),
+            ("item", NODES[1]),
+            ("preview", {"id": "late_when", "parent": "root", "type": "text", "props": {"text": "maybe hidden"}}),
+            ("item", {"id": "late_when", "parent": "root", "type": "text", "when": "{{false}}", "props": {"text": "maybe hidden"}}),
+            ("complete", None),
+        ]
+        ev = []
+        with patch("server.generation.model_records", return_value=v2_stream):
+            generation.generate(
+                self.chat,
+                self.mid,
+                threading.Event(),
+                lambda kind, data: ev.append((kind, data)),
+                SimpleNamespace(model="fixture"),
+            )
+        self.assertFalse(any(k == "preview" for k, _ in ev))

@@ -326,8 +326,10 @@ class WidgetBoundary extends React.Component {
     );
   }
 }
-function resetKeys(n, defaults) {
-  const keys = [n.props?.bind || n.id];
+function resetKeys(n, defaults, writableKeys) {
+  const keys = [];
+  if (n.props?.bind) keys.push(n.props.bind);
+  else if (!n.props?.on && !writableKeys) keys.push(n.id);
   if (n.type === "chart" && n.props?.layout === "explorer")
     keys.push(...Object.keys(chartDefaults(n.id, n.props, n.children)));
   function collectTargets(actions) {
@@ -341,12 +343,14 @@ function resetKeys(n, defaults) {
   }
   // A row editor can target the whole source array. Leave that reset to an explicit action.
   if (!n.keyChain?.length) collectTargets(n.props?.on?.change);
-  return keys.filter((key) => Object.hasOwn(defaults, key));
+  return [...new Set(keys)].filter(
+    (key) => Object.hasOwn(defaults, key) && (!writableKeys || writableKeys.has(key)),
+  );
 }
-function hasDefault(n, defaults) {
+function hasDefault(n, defaults, writableKeys) {
   return (
-    resetKeys(n, defaults).length > 0 ||
-    n.children.some((c) => hasDefault(c, defaults))
+    resetKeys(n, defaults, writableKeys).length > 0 ||
+    n.children.some((c) => hasDefault(c, defaults, writableKeys))
   );
 }
 function Part({ n, ctx }) {
@@ -435,7 +439,7 @@ function PartView({ n, ctx, controlled }) {
           p={p}
           kids={kids}
           reset={() => ctx.reset(n)}
-          canReset={hasDefault(n, ctx.defaults)}
+          canReset={hasDefault(n, ctx.defaults, ctx.writableKeys)}
         />
       );
       break;
@@ -1271,12 +1275,13 @@ export function RenderedUI({
     ++revision.current;
     change(patch);
   }
-  function dispatchAction(node, event, value) {
+  function dispatchAction(node, event, value, meta = {}) {
     const res = executeAction({
       nodes: message.displayNodes ?? message.nodes,
       state: liveStateRef.current,
       instanceId: node.id,
       templateId: node.templateId || node.id,
+      submitterId: meta.submitterId || "",
       keyChain: node.keyChain || [],
       event, value, time,
     });
@@ -1306,26 +1311,35 @@ export function RenderedUI({
       time,
     });
   }
+  const writableSet =
+    rendered.version === 2 && Array.isArray(rendered.writableKeys)
+      ? new Set(rendered.writableKeys)
+      : null;
   const reset = (root) => {
     play(null);
     setTime(0);
     if (!root) {
-      commit({ ...rendered.defaults });
+      const next = {};
+      for (const [key, val] of Object.entries(rendered.defaults)) {
+        if (!writableSet || writableSet.has(key)) next[key] = val;
+      }
+      if (Object.keys(next).length) commit(next);
       return;
     }
     const selected = {};
     function collect(n) {
-      for (const key of resetKeys(n, rendered.defaults))
+      for (const key of resetKeys(n, rendered.defaults, writableSet))
         selected[key] = rendered.defaults[key];
       n.children.forEach(collect);
     }
     collect(root);
-    commit(selected);
+    if (Object.keys(selected).length) commit(selected);
   };
   const ctx = {
     mid: message.id,
     values,
     defaults: rendered.defaults,
+    writableKeys: writableSet,
     revision: rendered.revision,
     dispatchAction,
     change: commit,
