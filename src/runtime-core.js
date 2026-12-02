@@ -1,44 +1,370 @@
-/**
- * Pure Runtime Interface Contract (Frozen Step-0 Stub).
- *
- * Track B (`astra-runtime`) owns the full implementation of this file and `src/expr.js`.
- * Track C (`astra-browser`) imports ONLY these exported symbols and MUST NOT edit this file.
- */
-
-export function encodeInstanceId(templateId, keyChain = []) {
-  if (!keyChain.length) return templateId;
-  return (
-    templateId +
-    "::" +
-    keyChain.map((k) => encodeURIComponent(String(k))).join("/")
+import { chartDefaults } from "./chart-bindings.js";
+import { canonical } from "./variants.js";
+import {
+  parse,
+  evaluate,
+  resolveTemplate,
+  reserved,
+  newBudget,
+  charge,
+  BudgetError,
+} from "./expr.js";
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const initialValues = new Map([
+  ...[
+    "toggle",
+    "checkbox",
+    "flashcard",
+    "popover",
+    "form",
+    "pressable",
+    "reveal",
+    "automation-goal-card",
+  ].map((k) => [k, false]),
+  ...[
+    "carousel",
+    "rating",
+    "stepper",
+    "swipe-stack",
+    "recording-waveform",
+    "legacy-map-thumbnail",
+    "flight-search-submit",
+  ].map((k) => [k, 0]),
+  ...[
+    "input",
+    "textarea",
+    "date",
+    "learning-course-reminder-time-picker",
+    "flight-airport-picker",
+    "flight-airport-autocomplete",
+    "flight-native-airport-picker",
+  ].map((k) => [k, ""]),
+  ["chip-input", []],
+  ["color", "#7951bf"],
+  ["quiz", -1],
+  ["flight-passenger-popover", 1],
+]);
+const optionInputs = new Set([
+  "select",
+  "segments",
+  "radio",
+  "radio-group",
+  "native-menu",
+  "flight-search-preference",
+  "flight-results-filter-control",
+]);
+function defaultsFor(nodes, declared) {
+  const defaults = Object.assign(Object.create(null), declared);
+  const children = new Map();
+  for (const n of nodes) {
+    if (!children.has(n.parent)) children.set(n.parent, []);
+    children.get(n.parent).push(n);
+  }
+  for (const n of nodes) {
+    const p = n.props || {},
+      kind = canonical(n.type),
+      key = p.bind || n.id;
+    if (kind === "chart" && p.layout === "explorer") {
+      for (const [name, value] of Object.entries(
+        chartDefaults(n.id, p, children.get(n.id)),
+      ))
+        if (!Object.hasOwn(declared, name)) defaults[name] = value;
+      continue;
+    }
+    if (kind === "flight-calendar-modal") {
+      for (const name of [
+        p.departBind || "departDate",
+        p.returnBind || "returnDate",
+      ])
+        if (!reserved.has(name)) defaults[name] ??= "";
+    }
+    if (!key || reserved.has(key)) continue;
+    if (Object.hasOwn(declared, key)) {
+      if (Object.hasOwn(p, "default")) defaults[key] = p.default;
+      continue;
+    }
+    if (kind === "list" && p.editable === true) {
+      const items = Array.isArray(p.items) ? p.items : [];
+      const rows = items
+        .slice(0, 64)
+        .map((item, i) => ({
+          id: "initial-" + i,
+          text: Array.from(String(item?.text ?? item ?? "").trim())
+            .slice(0, 160)
+            .join(""),
+          done: item?.done === true,
+        }))
+        .filter((row) => row.text);
+      defaults[key] = { rows, filter: "all" };
+      continue;
+    }
+    if (kind === "countdown") {
+      defaults[key] = {
+        remainingMs: Math.round(
+          clamp(Number(p.seconds) || 60, 1, 86400) * 1000,
+        ),
+      };
+      continue;
+    }
+    if (Object.hasOwn(p, "default")) {
+      defaults[key] = p.default;
+      continue;
+    }
+    if (Object.hasOwn(defaults, key)) continue;
+    const first = children.get(n.id)?.[0];
+    if (initialValues.has(kind)) defaults[key] = initialValues.get(kind);
+    else if (optionInputs.has(kind)) {
+      const opt = p.options?.[0];
+      defaults[key] =
+        opt?.value ?? opt ?? first?.props?.value ?? first?.id ?? "";
+    } else if (kind === "tabs") defaults[key] = first?.id ?? "";
+    else if (kind === "details") defaults[key] = !!p.open;
+    else if (kind === "slider" || kind === "number") defaults[key] = p.min ?? 0;
+    else if (kind === "page-editable-image") defaults[key] = p.alt || "";
+    else if (
+      p.bind &&
+      (p.action === "set" ||
+        kind === "flight-selection-region" ||
+        kind === "flight-booking-continue")
+    )
+      defaults[key] = "";
+  }
+  return defaults;
+}
+function plot(p, env, warnings, ctx) {
+  const x0 = Number.isFinite(+p.xMin) ? +p.xMin : 0;
+  const x1 = Number.isFinite(+p.xMax) && +p.xMax > x0 ? +p.xMax : x0 + 1;
+  const series = (Array.isArray(p.series) ? p.series : []).slice(0, 5);
+  const plotEnv = Object.assign(Object.create(null), env);
+  const computed = series.map((s, index) => {
+    if (!s || typeof s !== "object") return { label: "", points: [] };
+    let ast;
+    try {
+      ast = parse(String(s.expr ?? "0"));
+    } catch {
+      warnings.add("曲线公式无效");
+    }
+    const points = [];
+    if (ast) {
+      for (let i = 0; i <= 220; i++) {
+        const x = x0 + ((x1 - x0) * i) / 220;
+        plotEnv.x = x;
+        let y = null;
+        try {
+          const v = evaluate(ast, plotEnv, ctx);
+          if (typeof v === "number" && Number.isFinite(v)) y = v;
+        } catch (err) {
+          if (err instanceof BudgetError) throw err;
+          if (warnings.size < 8) warnings.add(err.message);
+        }
+        points.push([x, y]);
+      }
+    }
+    return { label: s.label || "曲线 " + (index + 1), color: s.color, points };
+  });
+  const ys = computed.flatMap((s) =>
+    s.points.map((a) => a[1]).filter((n) => n !== null),
   );
+  let y0 = Number.isFinite(+p.yMin) ? +p.yMin : Math.min(0, ...ys);
+  let y1 = Number.isFinite(+p.yMax) ? +p.yMax : Math.max(1, ...ys);
+  if (y1 <= y0) y1 = y0 + 1;
+  return { ...p, xMin: x0, xMax: x1, yMin: y0, yMax: y1, series: computed };
 }
 
+export function encodeInstanceId(templateId, keyChain = []) {
+  return keyChain.length
+    ? templateId +
+        "::" +
+        keyChain.map((k) => encodeURIComponent(String(k))).join("/")
+    : templateId;
+}
+
+const metadata = new Set(["protocol", "state", "computed"]);
+const protectedNames = new Set([
+  ...reserved,
+  "pi",
+  "PI",
+  "e",
+  "t",
+  "$value",
+  "$index",
+]);
+const validName = (name) =>
+  typeof name === "string" && name.length && !protectedNames.has(name);
+const diagnostic = (message, level = "error", nodeId) => ({
+  level,
+  message,
+  ...(nodeId && { nodeId }),
+});
+
 export function compileIR(nodes = []) {
-  return {
-    version: 1,
+  const version = nodes.some(
+    (n) =>
+      ["state", "computed", "group", "each"].includes(n.type) ||
+      (n.type === "protocol" && n.props?.version === 2) ||
+      Object.hasOwn(n, "when") ||
+      Object.hasOwn(n.props || {}, "when") ||
+      Object.hasOwn(n.props || {}, "on"),
+  )
+    ? 2
+    : 1;
+  const ir = {
+    version,
     stateDecls: Object.create(null),
     writableKeys: new Set(),
-    computedDecls: [],
     computedKeys: new Set(),
-    templateById: new Map(nodes.map((n) => [n.id, n])),
+    computedDecls: [],
+    visualNodes: [],
+    childrenOf: new Map(),
+    parentOf: new Map(),
+    templateById: new Map(),
     childrenByParent: new Map(),
     diagnostics: [],
   };
+  const pending = [];
+  let visual = false;
+  for (const n of nodes) {
+    const p = n.props || {},
+      parent = n.parent || "root";
+    if (metadata.has(n.type)) {
+      if (visual || parent !== "root") {
+        ir.diagnostics.push(
+          diagnostic("声明必须位于视觉节点之前且位于根级", "error", n.id),
+        );
+        continue;
+      }
+      if (n.type === "state") {
+        for (const [key, v] of Object.entries(
+          p.values ?? (p.name ? { [p.name]: p.initial } : {}),
+        )) {
+          if (!validName(key))
+            ir.diagnostics.push(diagnostic("无效的状态名 " + key));
+          else {
+            ir.stateDecls[key] = v;
+            ir.writableKeys.add(key);
+          }
+        }
+      } else if (n.type === "computed")
+        pending.push(
+          ...(p.items ??
+            Object.entries(p.values || {}).map(([name, expr]) => ({
+              name,
+              expr,
+            }))),
+        );
+      continue;
+    }
+    visual = true;
+    if (
+      (version === 2 && ir.templateById.has(n.id)) ||
+      (parent !== "root" && !ir.templateById.has(parent))
+    ) {
+      ir.diagnostics.push(
+        diagnostic("节点重复或缺少视觉父节点", "error", n.id),
+      );
+      continue;
+    }
+    // Legacy catalogues can reuse an ID. Attach to the actual parent record
+    // visible at this point in the stream, as the original Worker did.
+    const owner = parent === "root" ? null : ir.templateById.get(parent);
+    ir.parentOf.set(n, owner);
+    if (!ir.childrenOf.has(owner)) ir.childrenOf.set(owner, []);
+    ir.childrenOf.get(owner).push(n);
+    ir.visualNodes.push(n);
+    ir.templateById.set(n.id, n);
+    if (!ir.childrenByParent.has(parent)) ir.childrenByParent.set(parent, []);
+    ir.childrenByParent.get(parent).push(n);
+    if (validName(p.bind)) ir.writableKeys.add(p.bind);
+  }
+  for (const d of pending) {
+    if (
+      !validName(d?.name) ||
+      ir.writableKeys.has(d.name) ||
+      ir.computedKeys.has(d.name)
+    )
+      ir.diagnostics.push(diagnostic("派生名无效或重复 " + d?.name));
+    else {
+      ir.computedKeys.add(d.name);
+      ir.computedDecls.push(d);
+    }
+  }
+  return ir;
 }
 
-export function computeEnv(ir, state = {}, extra = {}) {
-  const defaults = { ...(ir?.stateDecls || {}) };
-  const values = { ...defaults, ...state };
-  const computed = Object.create(null);
-  const env = Object.assign(Object.create(null), values, {
+export function computeEnv(ir, state = {}, extra = {}, budget = newBudget()) {
+  const defaults = defaultsFor(ir.visualNodes, ir.stateDecls);
+  const values = { ...defaults, ...state },
+    computed = Object.create(null);
+  const env = {
+    ...values,
     pi: Math.PI,
     PI: Math.PI,
     e: Math.E,
     t: 0,
     ...extra,
+  };
+  const diagnostics = [...ir.diagnostics];
+  for (const { name, expr } of ir.computedDecls) {
+    try {
+      computed[name] =
+        typeof expr === "string" && !expr.includes("{{")
+          ? evaluate(parse(expr), env, { budget })
+          : resolveTemplate(expr, env, { budget });
+    } catch (err) {
+      if (err instanceof BudgetError) throw err;
+      diagnostics.push(diagnostic(err.message, "error", name));
+      computed[name] = null;
+    }
+    env[name] = computed[name];
+  }
+  return { defaults, values, computed, env, diagnostics };
+}
+function visible(n, scope, ctx) {
+  const when = Object.hasOwn(n, "when") ? n.when : n.props?.when;
+  return (
+    (when === undefined || !!resolveTemplate(when, scope, ctx)) &&
+    resolveTemplate(n.props?.visible, scope, ctx) !== false
+  );
+}
+
+function iterations(n, scope, ctx) {
+  const p = n.props,
+    rows = resolveTemplate(p.in, scope, ctx);
+  if (!Array.isArray(rows)) {
+    ctx.report("循环需要数组", "error", n.id);
+    return [];
+  }
+  if (rows.length > 100) ctx.report("循环最多显示 100 项", "warning", n.id);
+  return rows.slice(0, 100).map((item, i) => {
+    charge(ctx.budget);
+    const locals = { [p.as]: item, [p.index || "$index"]: i };
+    const key = resolveTemplate(p.key, { ...scope, ...locals }, ctx);
+    return { locals, key: String(key ?? "") };
   });
-  return { defaults, values, computed, env, diagnostics: [] };
+}
+
+function interactive(ir, n) {
+  const p = n.props || {},
+    type = canonical(n.type);
+  return !!(
+    p.on ||
+    p.bind ||
+    p.action ||
+    initialValues.has(type) ||
+    optionInputs.has(type) ||
+    [
+      "button",
+      "slider",
+      "number",
+      "tabs",
+      "details",
+      "chart",
+      "countdown",
+      "flight-calendar-modal",
+    ].includes(type) ||
+    p.editable ||
+    (ir.childrenOf.get(n) || []).some((child) => interactive(ir, child))
+  );
 }
 
 export function evaluateTree({
@@ -49,18 +375,167 @@ export function evaluateTree({
   revision = 0,
   settled = true,
 } = {}) {
-  return {
-    version: 1,
+  const ir = compileIR(nodes),
+    budget = newBudget(),
+    warnings = new Set();
+  const result = {
+    version: ir.version,
     revision,
     settled,
     roots: [],
     defaults: {},
     computed: {},
-    warnings: [],
     diagnostics: [],
+    warnings: [],
   };
+  const report = (msg, level = "error", id) =>
+    result.diagnostics.push(diagnostic(msg, level, id));
+  const ctx = { budget, report, warn: (msg) => warnings.add(msg) };
+  let visited = 0;
+  function expand(parent, scope, chain, destination) {
+    for (const n of ir.childrenOf.get(parent) || []) {
+      if (++visited > 600) throw new BudgetError("展开节点超过 600");
+      if (!visible(n, scope, ctx)) continue;
+      if (n.type === "group") {
+        expand(n, scope, chain, destination);
+        continue;
+      }
+      if (n.type === "each") {
+        const rows = iterations(n, scope, ctx),
+          used = new Set(),
+          keys = new Set(rows.map((r) => r.key));
+        const writable = interactive(ir, n);
+        for (const [i, row] of rows.entries()) {
+          let key = row.key;
+          if (!key.trim() || used.has(key)) {
+            report("循环键为空或重复", writable ? "error" : "warning", n.id);
+            if (writable) continue;
+            key = "__idx_" + i;
+            while (keys.has(key) || used.has(key)) key += "_";
+          }
+          used.add(key);
+          expand(n, { ...scope, ...row.locals }, [...chain, key], destination);
+        }
+        continue;
+      }
+      const { on, when, ...render } = n.props || {};
+      let props = resolveTemplate(render, scope, ctx);
+      const id = encodeInstanceId(n.id, chain);
+      if (n.type === "plot")
+        props = plot(
+          props,
+          { ...scope, t: id === playing ? time : 0 },
+          warnings,
+          ctx,
+        );
+      if (on !== undefined) props.on = on;
+      const item = {
+        id,
+        templateId: n.id,
+        keyChain: chain,
+        type: n.type,
+        props,
+        children: [],
+      };
+      destination.push(item);
+      expand(n, scope, chain, item.children);
+    }
+  }
+  try {
+    const base = computeEnv(ir, state, { t: time }, budget);
+    Object.assign(result, {
+      defaults: base.defaults,
+      computed: base.computed,
+      diagnostics: base.diagnostics,
+    });
+    expand(null, base.env, [], result.roots);
+  } catch (err) {
+    report(err.message);
+  }
+  for (const msg of warnings) report(msg, "warning");
+  result.warnings = [
+    ...new Set(result.diagnostics.map((d) => d.message)),
+  ].slice(0, 8);
+  return result;
 }
 
+function locate(ir, base, id, chain, ctx) {
+  const [template, encoded, ...invalid] = id.split("::");
+  if (invalid.length) throw Error("实例 ID 无效");
+  if (encoded !== undefined) {
+    const decoded = encoded.split("/").map(decodeURIComponent);
+    if (chain.length && encodeInstanceId(template, chain) !== id)
+      throw Error("实例键不匹配");
+    chain = decoded;
+  }
+  const target = ir.templateById.get(template);
+  if (!target) throw Error("找不到目标组件");
+  const ancestors = [];
+  for (let n = target; n; n = ir.parentOf.get(n)) ancestors.push(n);
+  let locals = {},
+    scope = base,
+    depth = 0;
+  for (const n of ancestors.reverse()) {
+    if (!visible(n, scope, ctx)) throw Error("目标组件已隐藏");
+    if (n.type !== "each") continue;
+    const key = chain[depth++];
+    const matches = iterations(n, scope, ctx).filter(
+      (row) => row.key.trim() && row.key === String(key),
+    );
+    if (key == null || matches.length !== 1)
+      throw Error("循环实例已删除或键不唯一");
+    locals = { ...locals, ...matches[0].locals };
+    scope = { ...base, ...locals };
+  }
+  if (depth !== chain.length) throw Error("实例路径无效");
+  for (const k of ["disabled", "loading"])
+    if (resolveTemplate(target.props?.[k], scope, ctx))
+      throw Error("当前内容还不能提交，请检查已填写的字段。");
+  return { target, locals, scope, chain, ancestors };
+}
+const strictContext = (budget) => ({
+  budget,
+  report: (msg) => {
+    throw Error(msg);
+  },
+});
+
+export function resolveTurnSubmission({
+  nodes = [],
+  state = {},
+  sourceId = "",
+  submitterId = "",
+  keyChain = [],
+  time = 0,
+} = {}) {
+  try {
+    const ir = compileIR(nodes),
+      ctx = strictContext(newBudget());
+    const { env } = computeEnv(ir, state, { t: time }, ctx.budget);
+    const source = locate(ir, env, sourceId, keyChain, ctx);
+    if (submitterId) {
+      const submit = locate(ir, env, submitterId, source.chain, ctx);
+      if (!submit.ancestors.includes(source.target))
+        throw Error("提交按钮不属于该表单");
+    }
+    const { type, props } = source.target;
+    if (
+      !["button", "form"].includes(type) ||
+      props?.action !== "send" ||
+      typeof props.message !== "string"
+    )
+      throw Error("这个控件没有设置发送动作。");
+    const value = resolveTemplate(props.message, source.scope, ctx);
+    if (
+      !["string", "number", "boolean"].includes(typeof value) ||
+      !String(value).trim()
+    )
+      throw Error("发送内容为空，请填写后重试。");
+    return { text: String(value) };
+  } catch (err) {
+    return { error: err.message };
+  }
+}
 export function executeAction({
   nodes = [],
   state = {},
@@ -71,23 +546,169 @@ export function executeAction({
   value,
   time = 0,
 } = {}) {
-  return {
-    ok: false,
-    patch: null,
-    nextState: state,
-    hostOps: [],
-    error: "Runtime core not yet implemented.",
-    diagnostics: [],
-  };
-}
-
-export function resolveTurnSubmission({
-  nodes = [],
-  state = {},
-  sourceId = "",
-  submitterId = "",
-  keyChain = [],
-  time = 0,
-} = {}) {
-  return { error: "Runtime core not yet implemented." };
+  let diagnostics = [];
+  try {
+    const ir = compileIR(nodes),
+      budget = newBudget(),
+      ctx = strictContext(budget);
+    let base = computeEnv(ir, state, { t: time }, budget);
+    diagnostics = base.diagnostics;
+    if (diagnostics.some((d) => d.level === "error"))
+      throw Error("声明或派生表达式无效");
+    if (instanceId && templateId && instanceId.split("::")[0] !== templateId)
+      throw Error("实例模板不匹配");
+    const { target, locals } = locate(
+      ir,
+      base.env,
+      instanceId || templateId,
+      keyChain,
+      ctx,
+    );
+    const events = target.props?.on;
+    if (!events || !Object.hasOwn(events, event))
+      throw Error("未定义事件 " + event);
+    const patch = {},
+      hostOps = [];
+    const draft = { ...state };
+    let dirty = false,
+      steps = 0,
+      sent = false;
+    const scope = { ...base.env, ...locals, $value: value };
+    for (const key of ir.computedKeys) {
+      if (Object.hasOwn(locals, key)) continue;
+      Object.defineProperty(scope, key, {
+        enumerable: true,
+        get() {
+          if (dirty) {
+            base = computeEnv(ir, draft, { t: time }, budget);
+            if (base.diagnostics.some((d) => d.level === "error"))
+              throw Error("派生表达式无效");
+            dirty = false;
+          }
+          return base.computed[key];
+        },
+      });
+    }
+    const read = (v) => resolveTemplate(v, scope, { budget, phase: "event" });
+    function write(key, v) {
+      if (
+        !validName(key) ||
+        ir.computedKeys.has(key) ||
+        (ir.version === 2 && !ir.writableKeys.has(key))
+      )
+        throw Error("不可写的状态键 " + key);
+      patch[key] = draft[key] = v;
+      if (!Object.hasOwn(locals, key)) scope[key] = v;
+      dirty = true;
+    }
+    function run(actions, depth = 0) {
+      for (const a of Array.isArray(actions) ? actions : [actions]) {
+        charge(budget);
+        if (++steps > 64 || depth > 6)
+          throw new BudgetError("动作超过步数或层级限制");
+        if (sent) throw Error("发送必须是最后一个动作");
+        const key = a.target;
+        switch (a.op) {
+          case "if": {
+            const branch = read(a.test) ? a.then : a.else;
+            if (branch !== undefined) run(branch, depth + 1);
+            break;
+          }
+          case "set":
+            write(key, read(a.value));
+            break;
+          case "toggle":
+            write(
+              key,
+              !(Object.hasOwn(draft, key) ? draft[key] : base.defaults[key]),
+            );
+            break;
+          case "reset": {
+            const keys = a.targets ?? Object.keys(ir.stateDecls);
+            if (!Array.isArray(keys)) throw Error("重置目标需要数组");
+            for (const k of keys) write(k, base.defaults[k]);
+            break;
+          }
+          case "push":
+          case "remove":
+          case "update": {
+            const rows = Object.hasOwn(draft, key)
+              ? draft[key]
+              : base.defaults[key];
+            if (!Array.isArray(rows)) throw Error("动作目标需要数组");
+            if (a.op === "push") {
+              if (rows.length >= 200) throw Error("数组最多 200 项");
+              const item = read(a.item);
+              write(key, read(a.prepend) ? [item, ...rows] : [...rows, item]);
+              break;
+            }
+            const id = read(a.byId);
+            const matches = rows.filter((r) => r?.id === id);
+            if (id == null || matches.length !== 1)
+              throw Error("找不到唯一的目标记录");
+            if (a.op === "remove")
+              write(
+                key,
+                rows.filter((r) => r !== matches[0]),
+              );
+            else {
+              const fields = read(a.patch);
+              if (
+                !fields ||
+                typeof fields !== "object" ||
+                Array.isArray(fields)
+              )
+                throw Error("更新字段需要对象");
+              write(
+                key,
+                rows.map((r) => (r === matches[0] ? { ...r, ...fields } : r)),
+              );
+            }
+            break;
+          }
+          case "openUrl": {
+            const url = read(a.url);
+            if (
+              typeof url !== "string" ||
+              !/^https?:\/\//i.test(url) ||
+              !["http:", "https:"].includes(new URL(url).protocol)
+            )
+              throw Error("链接必须是 HTTP(S) 地址");
+            hostOps.push({ op: a.op, url });
+            break;
+          }
+          case "copy":
+          case "toast":
+          case "send": {
+            const field = a.op === "send" ? "message" : "text";
+            const text = read(a[field]);
+            if (
+              !["string", "boolean", "number"].includes(typeof text) ||
+              (a.op === "send" && !String(text).trim())
+            )
+              throw Error("动作缺少文本");
+            const op = { op: a.op, [field]: String(text) };
+            if (a.op === "copy" && a.notice !== undefined)
+              op.notice = read(a.notice);
+            hostOps.push(op);
+            sent = a.op === "send";
+            break;
+          }
+          default:
+            throw Error("未知动作 " + a.op);
+        }
+      }
+    }
+    run(events[event]);
+    return { ok: true, patch, nextState: draft, hostOps, diagnostics };
+  } catch (err) {
+    return {
+      ok: false,
+      patch: null,
+      nextState: state,
+      hostOps: [],
+      error: err.message,
+      diagnostics: [...diagnostics, diagnostic(err.message)],
+    };
+  }
 }
