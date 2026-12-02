@@ -81,3 +81,32 @@ test("plot bindings register defaults and publish the selected point to sibling 
   assert.deepEqual(view.roots[0].children[0].props, point);
   assert.equal(view.roots[1].props.text,"17.2 / 80");
 });
+test("pure read-only array and string methods work while mutating and object methods stay blocked", () => {
+  const env = {
+    rows: [
+      { id: "a", name: "Alpha" },
+      { id: "b", name: "Beta" },
+    ],
+    q: "  bet ",
+    obj: { x: 1 },
+  };
+  assert.deepEqual(
+    run("rows.filter(r => r.name.toLowerCase().includes(q.trim().toLowerCase())).map(r => r.id)", env),
+    ["b"],
+  );
+  assert.equal(run("rows.map(r => r.name.toUpperCase()).join(' | ')", env), "ALPHA | BETA");
+  assert.equal(run("'hello'.startsWith('he') && 'hello'.endsWith('lo')", env), true);
+  assert.deepEqual(run("rows.slice(0, 1).concat([obj]).at(1)", env), { x: 1 });
+  for (const blocked of [
+    "rows.push(1)",
+    "rows.pop()",
+    "rows.splice(0, 1)",
+    "rows.sort()",
+    "rows.constructor()",
+    "obj.toString()",
+    "obj.hasOwnProperty('x')",
+    "'abc'.replace('a', 'b')",
+  ]) {
+    assert.throws(() => run(blocked, env), `Expected blocked method to throw: ${blocked}`);
+  }
+});

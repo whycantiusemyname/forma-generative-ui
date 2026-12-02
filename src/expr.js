@@ -257,15 +257,62 @@ export function evaluate(ast, env, ctx = { budget: newBudget() }, depth = 0) {
     case "CallExpression": {
       const { callee, arguments: args } = ast;
       if (args.length > 12) break;
-      if (
-        callee.type === "MemberExpression" &&
-        !callee.computed &&
-        callee.object.type === "Identifier" &&
-        callee.object.name === "Math" &&
-        functions[callee.property.name] &&
-        Object.hasOwn(Math, callee.property.name)
-      )
-        return functions[callee.property.name](...args.map(next));
+      if (callee.type === "MemberExpression" && !callee.computed) {
+        const method = callee.property.name;
+        if (
+          callee.object.type === "Identifier" &&
+          callee.object.name === "Math" &&
+          functions[method] &&
+          Object.hasOwn(Math, method)
+        )
+          return functions[method](...args.map(next));
+        const receiver = next(callee.object);
+        if (Array.isArray(receiver)) {
+          if (["at", "slice", "join", "concat"].includes(method))
+            return sequence(method, [receiver, ...args.map(next)], ctx.budget);
+          if (method === "includes" && args.length === 1)
+            return functions.includes(receiver, next(args[0]));
+          if (
+            ["filter", "map", "find", "some", "every"].includes(method) &&
+            args.length === 1 &&
+            args[0]?.type === "ArrowFunctionExpression"
+          ) {
+            if (method === "map") checkArray(receiver);
+            const arrow = args[0];
+            const predicate = (row, i) =>
+              evaluate(arrow.body, arrowScope(arrow, env, row, i), ctx, depth + 1);
+            if (method === "map")
+              return receiver.map((row, i) => {
+                const value = predicate(row, i);
+                chargeResult(value, ctx.budget);
+                return value;
+              });
+            return receiver[method](predicate);
+          }
+        } else if (typeof receiver === "string") {
+          if (method === "toLowerCase" && args.length === 0) {
+            charge(ctx.budget, receiver.length);
+            return receiver.toLowerCase();
+          }
+          if (method === "toUpperCase" && args.length === 0) {
+            charge(ctx.budget, receiver.length);
+            return receiver.toUpperCase();
+          }
+          if (method === "trim" && args.length === 0) {
+            charge(ctx.budget, receiver.length);
+            return receiver.trim();
+          }
+          if (method === "includes" && args.length === 1)
+            return functions.includes(receiver, next(args[0]));
+          if (method === "startsWith" && args.length === 1)
+            return receiver.startsWith(String(next(args[0]) ?? ""));
+          if (method === "endsWith" && args.length === 1)
+            return receiver.endsWith(String(next(args[0]) ?? ""));
+          if (method === "slice" && args.length >= 1 && args.length <= 2)
+            return sequence("slice", [receiver, ...args.map(next)], ctx.budget);
+        }
+        break;
+      }
       if (callee.type !== "Identifier") break;
       const name = callee.name;
       if (name === "uid" && ctx.phase === "event" && args.length <= 1)
