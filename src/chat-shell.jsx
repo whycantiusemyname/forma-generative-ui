@@ -9,6 +9,7 @@ import {
   Globe,
   MessageCircle,
   PanelLeftOpen,
+  Paperclip,
   Sparkles,
   Square,
   Sunrise,
@@ -551,7 +552,41 @@ export function Suggestions({ mode, choose }) {
     </div>
   );
 }
+export const attachmentLimit = 4;
+const textMimes = new Map([
+  ["txt", "text/plain"], ["md", "text/markdown"],
+  ["csv", "text/csv"], ["json", "application/json"],
+]);
+const allowedMimes = new Set([
+  ...textMimes.values(), "image/png", "image/jpeg", "image/gif", "image/webp",
+]);
+
+export function inferAttachmentMime(file) {
+  const extension = file.name.match(/\.([^.]+)$/)?.[1].toLowerCase();
+  const mime = file.type || textMimes.get(extension);
+  if (!allowedMimes.has(mime)) throw Error("不支持此文件类型");
+  return mime;
+}
+
+export function bytesToBase64(bytes) {
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += 8192) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+  }
+  return btoa(parts.join(""));
+}
+
+export function appendAttachment(list, record) {
+  if (list.some(({ id }) => id === record.id) || list.length >= attachmentLimit) return list;
+  return [...list, record];
+}
+
 export function Composer({
+  pendingChat,
+  attachments,
+  uploading,
+  uploadAttachments,
+  removeAttachment,
   input,
   draft,
   change,
@@ -569,6 +604,7 @@ export function Composer({
 }) {
   const [listening, setListening] = useState(false);
   const recognition = useRef(null);
+  const fileInput = useRef(null);
   useEffect(
     () => () => {
       if (recognition.current) recognition.current.abort();
@@ -617,19 +653,45 @@ export function Composer({
       }
       onSubmit={(e) => {
         e.preventDefault();
-        if (!live && draft.trim()) submit();
+        if (!live && !uploading && draft.trim()) submit();
       }}
     >
-      <Menu
-        label="添加内容"
-        className="composer-plus"
-        icon="plus"
-        align="start"
-        items={[
-          ["浏览交互示例", () => go("gallery")],
-          ["查看组件样式", () => go("example-styles")],
-        ]}
+      {(attachments.length > 0 || uploading) && (
+        <div className="composer-attachments" aria-live="polite">
+          {attachments.map(({ id, name, summary }) => (
+            <span key={id} className="attachment-chip">
+              <span>{name} · {summary}</span>
+              <Tool label={"移除附件 " + name} onClick={() => removeAttachment(id)}>
+                <X size={14} />
+              </Tool>
+            </span>
+          ))}
+          {uploading && <span role="status">正在上传…</span>}
+        </div>
+      )}
+      <input hidden multiple type="file" ref={fileInput}
+        accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv,.json"
+        onChange={({ target }) => {
+          const files = Array.from(target.files);
+          target.value = "";
+          uploadAttachments(files);
+        }}
       />
+      <div className="composer-start">
+        <Tool label="添加附件" disabled={pendingChat || uploading || attachments.length >= attachmentLimit}
+          onClick={() => fileInput.current.click()}>
+          <Paperclip size={19} />
+        </Tool>
+        <Menu
+          label="添加内容"
+          icon="plus"
+          align="start"
+          items={[
+            ["浏览交互示例", () => go("gallery")],
+            ["查看组件样式", () => go("example-styles")],
+          ]}
+        />
+      </div>
       <textarea
         ref={input}
         aria-label="消息"
@@ -647,7 +709,7 @@ export function Composer({
             !live
           ) {
             e.preventDefault();
-            if (draft.trim()) submit();
+            if (!uploading && draft.trim()) submit();
           }
         }}
       />
@@ -696,6 +758,7 @@ export function Composer({
             type="submit"
             className="chat-tool commit"
             aria-label="发送消息"
+            disabled={uploading}
             title="发送消息"
           >
             <ArrowUp size={22} />
