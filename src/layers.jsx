@@ -333,7 +333,9 @@ export function FragmentView({ n, kids, value, change, renderChild, ctx }) {
         </div>
       );
     case "form": {
-      const sends = p.action === "send";
+      const action = p.on?.submit;
+      const sends = p.action === "send" || !!action;
+      const disabled = p.disabled || (sends && ctx.sending);
       return (
         <form
           className="ref-form"
@@ -341,11 +343,14 @@ export function FragmentView({ n, kids, value, change, renderChild, ctx }) {
           style={sends ? surface(p) : undefined}
           onSubmit={(e) => {
             e.preventDefault();
-            if (sends) {
-              const button = e.nativeEvent.submitter;
+            const button = e.nativeEvent.submitter;
+            if (disabled || button?.disabled) return;
+            if (action) ctx.dispatchAction(n, "submit", undefined);
+            else if (sends) {
               ctx.issueTurn(
                 n.id,
                 button?.closest('[data-component="button"]')?.dataset.node,
+                n.keyChain || [],
               );
             } else {
               change(true);
@@ -360,7 +365,7 @@ export function FragmentView({ n, kids, value, change, renderChild, ctx }) {
             <button
               type="submit"
               className={sends ? "node-button" : "ref-action"}
-              disabled={p.disabled || (sends && ctx.sending)}
+              disabled={disabled}
             >
               {p.label || (sends ? "发送" : "保存")}
             </button>

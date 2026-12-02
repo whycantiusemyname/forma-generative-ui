@@ -1,11 +1,19 @@
 import React, { useState } from "react";
 import { X, Braces, Layers3, Timer, Box, Copy, Check } from "lucide-react";
-export function Inspector({ message, model, close, warnings = [] }) {
+export function Inspector({ message, model, close, warnings = [], diagnostics = [] }) {
   const [tab, setTab] = useState("tree"),
     [copied, setCopy] = useState(false);
   const original = message?.nodes || [];
   const nodes = message?.displayNodes ?? original,
     events = message?.events || [];
+  const declarations = nodes.filter((n) => ["state", "computed"].includes(n.type));
+  const templates = nodes.filter((n) => !["protocol", "state", "computed"].includes(n.type));
+  const v2 = declarations.length || nodes.some((n) =>
+    (n.type === "protocol" && n.props?.version === 2) ||
+    ["each", "group"].includes(n.type) || Object.hasOwn(n, "when") || n.props?.on || n.props?.when !== undefined
+  );
+  const issues = [...diagnostics, ...events.filter((e) => e.kind === "diagnostic")
+    .map((e) => e.diagnostic ?? e)].slice(0, 30);
   const usage = events.filter(
     (e) => e.kind === "usage" && Number.isFinite(e.tokens),
   );
@@ -39,6 +47,7 @@ export function Inspector({ message, model, close, warnings = [] }) {
                 <strong>已适配新版图表，“描述”保留原始节点</strong>
               </>
             )}
+            <small>协议版本</small><strong>DSL v{v2 ? 2 : 1}</strong>
             <small>界面运行器</small>
             <strong>Web Worker</strong>
             {usage.length > 0 && (
@@ -73,10 +82,16 @@ export function Inspector({ message, model, close, warnings = [] }) {
             )}
             {tab === "tree" && (
               <>
+                {declarations.length > 0 && <>
+                  <h4>声明元节点</h4>
+                  {declarations.map((n) => <div className="tree-row" key={n.id}>
+                    <code>{n.type}</code><small>{n.id}</small>
+                  </div>)}
+                </>}
                 <div className="section-tag">
-                  <Layers3 size={14} /> {nodes.length} 个组件
+                  <Layers3 size={14} /> {templates.length} 个视觉模板节点
                 </div>
-                {nodes.map((n) => {
+                {templates.map((n) => {
                   const d = (depth.get(n.parent) ?? -1) + 1;
                   depth.set(n.id, d);
                   return (
@@ -91,10 +106,17 @@ export function Inspector({ message, model, close, warnings = [] }) {
                     </div>
                   );
                 })}
-                {!nodes.length && (
+                {!templates.length && (
                   <p className="subtle">这条回答没有交互组件。</p>
                 )}
-                <h4>已保存的控件值</h4>
+                {issues.length > 0 && <>
+                  <h4>运行诊断（最多 30 条）</h4>
+                  {issues.map((d, i) => <p key={i}>
+                    <code>{[d.nodeId ?? d.id ?? d.node, d.field ?? d.path].filter(Boolean).join(" · ")}</code>
+                    {" "}{d.reason ?? d.message ?? d.label ?? JSON.stringify(d)}
+                  </p>)}
+                </>}
+                <h4>当前控件状态</h4>
                 {Object.keys(message.state || {}).length ? (
                   <pre className="state-pre">
                     {JSON.stringify(message.state, null, 2)}

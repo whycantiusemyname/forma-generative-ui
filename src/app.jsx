@@ -190,9 +190,12 @@ function App() {
     };
     const warn = () =>
       notice("状态已暂存在此浏览器，本地服务恢复后将继续保存。");
+    const rejected = (e) => notice("控件状态未保存：" + e.detail.error);
+    window.addEventListener("forma-state-rejected", rejected);
     window.addEventListener("popstate", pop);
     window.addEventListener("forma-save-error", warn);
     return () => {
+      window.removeEventListener("forma-state-rejected", rejected);
       window.removeEventListener("popstate", pop);
       window.removeEventListener("forma-save-error", warn);
     };
@@ -297,6 +300,14 @@ function App() {
     if (!next) return;
     let lockKey = route;
     submitting.current.add(lockKey);
+    if (sourceId) {
+      const saved = await flushState(sourceId);
+      if (!saved.ok || active.current !== route) {
+        submitting.current.delete(lockKey);
+        if (!saved.ok) notice("控件状态未保存，本次发送已取消：" + saved.error);
+        return;
+      }
+    }
     setPages((old) => {
       const current = old[id] ?? next;
       return {
@@ -326,7 +337,6 @@ function App() {
     stick.current = true;
     let established = false;
     try {
-      if (sourceId) await flushState(sourceId);
       await generate(
         {
           chatId: isNew ? null : route,
@@ -395,6 +405,11 @@ function App() {
               text: data.text,
               nodes: data.nodes,
               preview: undefined,
+            }));
+          } else if (type === "diagnostic") {
+            patch(id, mid, (m) => ({
+              ...m,
+              events: [...m.events, { ...data, ...data.event, kind: "diagnostic" }],
             }));
           } else if (["lookup", "web_search", "web_results"].includes(type)) {
             patch(id, mid, (m) => ({
@@ -629,7 +644,7 @@ function App() {
                               }
                               notice={notice}
                               change={(changes) => stateChange(m.id, changes)}
-                              onWarnings={(v) => setWarnings(m.id, v)}
+                              onWarnings={(warnings, diagnostics = []) => setWarnings(m.id, { warnings, diagnostics })}
                             />
                           )}
                         {m.status === "streaming" &&
@@ -742,7 +757,7 @@ function App() {
         <Inspector
           message={current}
           model={current?.model || boot.model}
-          warnings={warnBy[current?.id] || []}
+          {...warnBy[current?.id]}
           close={() => setInspect(false)}
         />
       )}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import MarkdownView, { defaultUrlTransform } from "react-markdown";
 import { svgPicture, remarkSvgImages } from "./svg";
 import remarkGfm from "remark-gfm";
@@ -9,6 +9,8 @@ import { Extra, validUrl } from "./more-widgets";
 import { Countdown, EditableList } from "./activities";
 import { canonical, surface, textStyle, limit } from "./variants";
 import { FragmentView, ChoiceSearch } from "./layers";
+import { executeAction } from "./runtime-core";
+import { runHostOps } from "./host-actions";
 import { outstanding } from "./api";
 import { SemanticTable } from "./semantic-table";
 import { SeriesChart } from "./series-chart";
@@ -324,25 +326,104 @@ class WidgetBoundary extends React.Component {
     );
   }
 }
+function resetKeys(n, defaults) {
+  const keys = [n.props?.bind || n.id];
+  if (n.type === "chart" && n.props?.layout === "explorer")
+    keys.push(...Object.keys(chartDefaults(n.id, n.props, n.children)));
+  function collectTargets(actions) {
+    for (const action of Array.isArray(actions) ? actions : [actions]) {
+      if (typeof action?.target === "string") keys.push(action.target);
+      if (action?.op === "if") {
+        collectTargets(action.then);
+        collectTargets(action.else);
+      }
+    }
+  }
+  // A row editor can target the whole source array. Leave that reset to an explicit action.
+  if (!n.keyChain?.length) collectTargets(n.props?.on?.change);
+  return keys.filter((key) => Object.hasOwn(defaults, key));
+}
 function hasDefault(n, defaults) {
   return (
-    (n.type === "chart" && n.props?.layout === "explorer") ||
-    Object.hasOwn(defaults, n.props?.bind || n.id) ||
+    resetKeys(n, defaults).length > 0 ||
     n.children.some((c) => hasDefault(c, defaults))
   );
 }
 function Part({ n, ctx }) {
+  if (n.props?.on?.change) return <ControlledPart n={n} ctx={ctx} />;
+  return <PartView n={n} ctx={ctx} />;
+}
+
+function ControlledPart({ n, ctx }) {
+  const [draft, setDraft] = useState(null);
+  const value = draft && ctx.revision < draft.untilRevision ? draft.value : n.props.value;
+  const change = (next) => {
+    const untilRevision = ctx.dispatchAction(n, "change", next);
+    if (untilRevision) setDraft({ untilRevision, value: next });
+  };
+  return <PartView n={n} ctx={ctx} controlled={{ value, change }} />;
+}
+
+function TextField({ p, multiline, value, change }) {
+  const composingRef = useRef(false);
+  const lastComposition = useRef(null);
+  const [draft, setDraft] = useState(null);
+  const Field = multiline ? "textarea" : "input";
+  return (
+    <label className="input-control">
+      <b>{str(p.label)}</b>
+      <Field
+        aria-label={str(p.label)}
+        type={multiline ? undefined : "text"}
+        disabled={p.disabled}
+        required={p.required}
+        aria-invalid={p.invalid || undefined}
+        placeholder={str(p.placeholder)}
+        rows={multiline ? limit(+p.rows || 3, 1, 12) : undefined}
+        maxLength={multiline ? 3000 : undefined}
+        style={multiline && p.autoResize ? {
+          fieldSizing: "content",
+          maxHeight: limit(+p.maxRows || 8, 2, 16) * 1.6 + 1 + "em",
+        } : undefined}
+        value={draft ?? value ?? ""}
+        onCompositionStart={(e) => {
+          composingRef.current = true;
+          lastComposition.current = null;
+          setDraft(e.target.value);
+        }}
+        onCompositionEnd={(e) => {
+          composingRef.current = false;
+          lastComposition.current = e.target.value;
+          setDraft(null);
+          change(e.target.value);
+        }}
+        onChange={(e) => {
+          if (composingRef.current) setDraft(e.target.value);
+          else {
+            if (lastComposition.current !== e.target.value) change(e.target.value);
+            lastComposition.current = null;
+          }
+        }}
+      />
+    </label>
+  );
+}
+
+function PartView({ n, ctx, controlled }) {
   const p = n.props || {},
     t = canonical(n.type),
     children = n.children || [],
-    get = (fallback) => ctx.values[p.bind || n.id] ?? fallback,
-    change = (v) => ctx.change({ [p.bind || n.id]: v });
+    get = (fallback) => controlled ? controlled.value ?? fallback : ctx.values[p.bind || n.id] ?? fallback,
+    change = controlled?.change ?? ((v) => ctx.change({ [p.bind || n.id]: v }));
+  if (["protocol", "state", "computed"].includes(t)) return null;
+  const childCtx = t === "form" ? { ...ctx, formDisabled: !!p.disabled } : ctx;
   if (p.visible === false) return null;
   const kids = children.map((c) => (
     <WidgetBoundary key={c.id} version={c.props}>
-      <Part n={c} ctx={ctx} />
+      <Part n={c} ctx={childCtx} />
     </WidgetBoundary>
   ));
+  if (t === "group") return <>{kids}</>;
   const renderChild = (c) => <Part key={c.id} n={c} ctx={ctx} />;
   if (["table-section", "table-row", "table-cell"].includes(t))
     return <SemanticTable n={n} renderChild={renderChild} />;
@@ -726,13 +807,16 @@ function Part({ n, ctx }) {
       break;
     }
     case "input":
+    case "textarea":
+      view = <TextField p={p} multiline={t === "textarea"} value={get(p.default)} change={change} />;
+      break;
     case "number":
       view = (
         <label className="input-control">
           <b>{str(p.label)}</b>
           <input
             aria-label={str(p.label)}
-            type={t === "number" ? "number" : "text"}
+            type="number"
             disabled={p.disabled}
             required={p.required}
             aria-invalid={p.invalid || undefined}
@@ -743,7 +827,7 @@ function Part({ n, ctx }) {
             step={p.step}
             onChange={(e) => {
               const v = e.target.value;
-              change(t === "number" && v !== "" ? Number(v) : v);
+              change(v !== "" ? Number(v) : v);
             }}
           />
         </label>
@@ -852,14 +936,15 @@ function Part({ n, ctx }) {
           type={submit ? "submit" : "button"}
           data-turn={sends || submit || undefined}
           disabled={
-            !!(p.disabled || p.loading || ((sends || submit) && ctx.sending))
+            !!(p.disabled || p.loading || (submit && ctx.formDisabled) || ((sends || submit) && ctx.sending))
           }
           aria-busy={p.loading || undefined}
           onClick={
             submit
               ? undefined
               : () => {
-                  if (sends) ctx.issueTurn(n.id);
+                  if (p.on?.click) ctx.dispatchAction(n, "click");
+                  else if (sends) ctx.issueTurn(n.id, undefined, n.keyChain);
                   else if (p.action === "set") change(p.value);
                   else ctx.reset();
                 }
@@ -1021,7 +1106,11 @@ function Part({ n, ctx }) {
         view = (
           <Extra
             n={t === n.type ? n : { ...n, type: t }}
-            ctx={ctx}
+            ctx={controlled ? {
+              ...ctx,
+              values: { ...ctx.values, [p.bind || n.id]: controlled.value },
+              change: (patch) => change(patch[p.bind || n.id]),
+            } : ctx}
             kids={kids}
             renderChild={(c) => <Part key={c.id} n={c} ctx={ctx} />}
           />
@@ -1091,9 +1180,13 @@ export function RenderedUI({
     inFlight = useRef(false),
     pending = useRef(null),
     revision = useRef(0),
+    latestAppliedRev = useRef(0),
+    liveStateRef = useRef({}),
     warningRef = useRef(onWarnings);
   warningRef.current = onWarnings;
-  useEffect(() => {
+  const values = { ...rendered.defaults, ...message.state, ...outstanding(message.id) };
+  liveStateRef.current = values;
+  useLayoutEffect(() => {
     let engine;
     const fail = () => {
       pendingTurn.current = null;
@@ -1119,11 +1212,14 @@ export function RenderedUI({
       if (pending.current) {
         engine.postMessage(pending.current);
         pending.current = null;
+        return;
       } else {
         inFlight.current = false;
       }
+      if (e.data.revision < revision.current || e.data.revision < latestAppliedRev.current) return;
+      latestAppliedRev.current = e.data.revision;
       setRendered(e.data);
-      warningRef.current?.(e.data.warnings);
+      warningRef.current?.(e.data.warnings, e.data.diagnostics);
     };
     engine.onerror = fail;
     return () => {
@@ -1145,11 +1241,11 @@ export function RenderedUI({
     }, 65);
     return () => clearInterval(timer);
   }, [playing]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!worker.current) return;
     const job = {
       nodes,
-      state: message.state || {},
+      state: { ...message.state, ...outstanding(message.id) },
       time,
       playing,
       settled: message.status !== "streaming",
@@ -1170,16 +1266,43 @@ export function RenderedUI({
         />
       </section>
     );
-  const values = { ...rendered.defaults, ...message.state };
-  function issueTurn(sourceId, submitterId) {
+  function commit(patch) {
+    liveStateRef.current = { ...liveStateRef.current, ...patch };
+    ++revision.current;
+    change(patch);
+  }
+  function dispatchAction(node, event, value) {
+    const res = executeAction({
+      nodes: message.displayNodes ?? message.nodes,
+      state: liveStateRef.current,
+      instanceId: node.id,
+      templateId: node.templateId || node.id,
+      keyChain: node.keyChain || [],
+      event, value, time,
+    });
+    if (!res.ok) {
+      notice(res.error);
+      return false;
+    }
+    const changed = Object.keys(res.patch).length > 0;
+    if (changed) commit(res.patch);
+    void runHostOps(res.hostOps, {
+      notice, sendMessage,
+      clipboard: navigator.clipboard,
+      openWindow: (...args) => window.open(...args),
+    });
+    return changed ? revision.current : null;
+  }
+  function issueTurn(sourceId, submitterId, keyChain = []) {
     if (sending || pendingTurn.current || !worker.current) return;
     pendingTurn.current = { sendMessage, notice };
     worker.current.postMessage({
       kind: "issueTurn",
       sourceId,
       submitterId,
+      keyChain,
       nodes: message.displayNodes ?? message.nodes,
-      state: { ...message.state, ...outstanding(message.id) },
+      state: liveStateRef.current,
       time,
     });
   }
@@ -1187,28 +1310,25 @@ export function RenderedUI({
     play(null);
     setTime(0);
     if (!root) {
-      change({ ...rendered.defaults });
+      commit({ ...rendered.defaults });
       return;
     }
     const selected = {};
     function collect(n) {
-      if (n.type === "chart" && n.props?.layout === "explorer") {
-        for (const key of Object.keys(chartDefaults(n.id, n.props, n.children)))
-          selected[key] = rendered.defaults[key];
-      }
-      const key = n.props?.bind || n.id;
-      if (Object.hasOwn(rendered.defaults, key))
+      for (const key of resetKeys(n, rendered.defaults))
         selected[key] = rendered.defaults[key];
       n.children.forEach(collect);
     }
     collect(root);
-    change(selected);
+    commit(selected);
   };
   const ctx = {
     mid: message.id,
     values,
     defaults: rendered.defaults,
-    change,
+    revision: rendered.revision,
+    dispatchAction,
+    change: commit,
     issueTurn,
     sending,
     reset,
