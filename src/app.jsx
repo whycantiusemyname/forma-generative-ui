@@ -6,6 +6,10 @@ import {
   Navigation,
   Header,
   Composer,
+  attachmentLimit,
+  inferAttachmentMime,
+  bytesToBase64,
+  appendAttachment,
   Suggestions,
   AnswerTools,
   Timestamp,
@@ -40,6 +44,11 @@ function App() {
     [pages, setPages] = useState({}),
     [chats, setChats] = useState([]),
     [drafts, setDrafts] = useState({});
+  const [attachmentsByRoute, setAttachmentsByRoute] = useState({});
+  const [uploadingByRoute, setUploadingByRoute] = useState({});
+  const uploadLocks = useRef(new Set());
+  const attachments = attachmentsByRoute[route] || [];
+  const uploading = !!uploadingByRoute[route];
   const [collapsed, collapse] = useState(false),
     [mobile, setMobile] = useState(false),
     [search, setSearch] = useState(false),
@@ -267,7 +276,44 @@ function App() {
       notice(e.message);
     }
   }
+  async function uploadAttachments(files) {
+    if (!files.length || uploadLocks.current.has(route)) return;
+    if (files.length + attachments.length > attachmentLimit) {
+      notice("每轮最多添加 4 个附件。");
+      return;
+    }
+    uploadLocks.current.add(route);
+    setUploadingByRoute((old) => ({ ...old, [route]: true }));
+    const errors = [];
+    try {
+      for (const file of files) {
+        try {
+          const mime = inferAttachmentMime(file);
+          const limit = mime.startsWith("image/") ? 5 : 2;
+          if (file.size > limit * 1024 ** 2) throw Error(`文件大小上限为 ${limit} MB`);
+          const base64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+          const record = await api("/api/attachments", "POST", { name: file.name, mime, base64 });
+          setAttachmentsByRoute((old) => ({
+            ...old, [route]: appendAttachment(old[route] || [], record),
+          }));
+        } catch (err) {
+          errors.push(file.name + "：" + err.message);
+        }
+      }
+      if (errors.length) notice(errors.join("；"));
+    } finally {
+      uploadLocks.current.delete(route);
+      setUploadingByRoute((old) => ({ ...old, [route]: false }));
+    }
+  }
+  function removeAttachment(id) {
+    setAttachmentsByRoute((old) => ({
+      ...old, [route]: (old[route] || []).filter((item) => item.id !== id),
+    }));
+  }
   async function submit({ retry, message, sourceId } = {}) {
+    const fromComposer = message === undefined && !retry;
+    if (fromComposer && uploadLocks.current.has(route)) return;
     const text = retry ? "" : (message ?? draft).trim();
     if (
       (!text && !retry) ||
@@ -331,8 +377,10 @@ function App() {
       };
     });
     setBusy((old) => ({ ...old, [id]: true }));
-    if (message === undefined && !retry)
+    if (fromComposer) {
       setDrafts((old) => ({ ...old, [route]: "" }));
+      setAttachmentsByRoute((old) => ({ ...old, [route]: [] }));
+    }
     if (isNew) go(id, true);
     stick.current = true;
     let established = false;
@@ -348,6 +396,8 @@ function App() {
                 ?.events.find((e) => e.kind === "start")?.webMode ?? webMode)
             : webMode,
           prompt: text,
+          ...(fromComposer && attachments.length
+            ? { attachmentIds: attachments.map(({ id }) => id) } : {}),
           retry: retry || null,
         },
         (type, data) => {
@@ -730,6 +780,11 @@ function App() {
                 </p>
               )}
               <Composer
+                pendingChat={route.startsWith("draft-")}
+                attachments={attachments}
+                uploading={uploading}
+                uploadAttachments={uploadAttachments}
+                removeAttachment={removeAttachment}
                 model={boot.model}
                 key={route.startsWith("draft-") ? "pending" : route}
                 {...{
