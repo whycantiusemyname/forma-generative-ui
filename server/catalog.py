@@ -42,7 +42,7 @@ DYNAMIC = """Declare root protocol, state and computed before visual nodes. Exam
 {"id":"name","parent":"loop","type":"input","props":{"value":"{{r.name}}","on":{"change":{"op":"update","target":"rows","byId":"{{r.id}}","patch":{"name":"{{$value}}"}}}}}
 {"id":"del","parent":"loop","type":"button","props":{"label":"Delete","on":{"click":{"op":"remove","target":"rows","byId":"{{r.id}}"}}}}
 group is transparent; each supports index. Event actions run in order. Use len/filter/count/find/some/every/includes/map/sum/sortBy/slice/join. For update/remove select byId or a where predicate. uid() is event-only.
-Actions: set(target,value), toggle(target), reset(targets?), push(target,item), if(test,then,else?), copy(text), openUrl(url), send(message), toast(text)."""
+Actions: set(target,value), toggle(target), reset(targets?), push(target,item), if(test,then,else?), copy(text), openUrl(url), send(message), toast(text), openEntityDetail(refId), callTool(tool,args?,resultTarget?,statusTarget?,errorTarget?). Call clock_convert, unit_convert or dataset_query directly. Declare writable state keys for tool outputs."""
 
 
 def signature(name, schema):

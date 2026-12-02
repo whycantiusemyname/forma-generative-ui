@@ -1,6 +1,65 @@
-export async function runHostOps(hostOps, { notice, sendMessage, clipboard, openWindow }) {
+import { assertProtocolJson } from "./runtime-core.js";
+
+// A superseded invoke can resolve to the *new* slot state. Track its owner
+// independently so a late caller cannot write to its original targets.
+const activeRequests = new WeakMap();
+
+async function callTool(op, broker, commitState, notice) {
+  if (!broker) return notice("当前环境未启用宿主工具。");
+  let requests = activeRequests.get(broker);
+  if (!requests) activeRequests.set(broker, requests = new Map());
+  const token = Symbol();
+  requests.set(op.slotId, token);
+  function publish(status, fields = {}) {
+    const patch = {};
+    for (const [field, value] of Object.entries({ statusTarget: status, ...fields })) {
+      if (op[field]) {
+        assertProtocolJson(value);
+        patch[op[field]] = value;
+      }
+    }
+    if (Object.keys(patch).length) commitState?.(patch);
+  }
+  try {
+    publish("loading", { errorTarget: "" });
+    const result = await broker.invoke(op.slotId, {
+      tool: op.tool, args: op.args, confirmed: !!op.confirmed,
+    });
+    const slot = broker.getState(op.slotId);
+    if (requests.get(op.slotId) !== token || slot !== result) return;
+    if (slot.status === "success") {
+      publish("success", { resultTarget: slot.data, errorTarget: "" });
+    } else if (slot.status === "confirmation_required") {
+      publish(slot.status);
+      notice(slot.summary || "该工具需要明确确认后才能执行。");
+    } else if (slot.status === "error") {
+      publish("error", { errorTarget: slot.error || "工具调用失败" });
+      notice("工具执行失败：" + (slot.error || "未知错误"));
+    }
+  } catch (error) {
+    if (requests.get(op.slotId) !== token) return;
+    const message = String(error.message || "工具调用失败").slice(0, 4000);
+    publish("error", { errorTarget: message });
+    notice("工具执行失败：" + message);
+  } finally {
+    if (requests.get(op.slotId) === token) requests.delete(op.slotId);
+  }
+}
+
+export async function runHostOps(hostOps, { notice, sendMessage, clipboard, openWindow, toolBroker, commitState }) {
   for (const op of hostOps) {
     switch (op.op) {
+      case "callTool":
+        await callTool(op, toolBroker, commitState, notice);
+        break;
+      case "openEntityDetail": {
+        const entity = toolBroker?.getEntity(op.refId);
+        if (!entity) notice("未找到实体引用：" + op.refId);
+        else notice([entity.title || entity.name || entity.type,
+          entity.snippet || entity.address || entity.excerpt || (entity.record && JSON.stringify(entity.record)),
+          entity.url].filter(Boolean).join("\n"));
+        break;
+      }
       case "copy":
         try {
           await clipboard.writeText(op.text);

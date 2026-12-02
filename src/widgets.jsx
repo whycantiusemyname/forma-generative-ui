@@ -11,7 +11,8 @@ import { canonical, surface, textStyle, limit } from "./variants";
 import { FragmentView, ChoiceSearch } from "./layers";
 import { executeAction } from "./runtime-core";
 import { runHostOps } from "./host-actions";
-import { outstanding } from "./api";
+import { createToolBroker } from "./tool-broker";
+import { api, outstanding } from "./api";
 import { SemanticTable } from "./semantic-table";
 import { SeriesChart } from "./series-chart";
 import { chartDefaults } from "./chart-bindings";
@@ -1195,6 +1196,18 @@ export function RenderedUI({
         : message.displayNodes ?? message.nodes,
     [message.nodes, message.displayNodes, message.preview?.node],
   );
+  const toolBroker = useMemo(() => createToolBroker({
+    async fetcher(payload) {
+      try {
+        return await api("/api/tools/execute", "POST", payload);
+      } catch (error) {
+        // api preserves the decoded server error code in the HTTP error message.
+        if ([400, 403, 404].includes(error.status))
+          return { status: "error", error: error.message };
+        throw error;
+      }
+    },
+  }), [message.id]);
   const worker = useRef(null),
     pendingTurn = useRef(null),
     inFlight = useRef(false),
@@ -1308,7 +1321,7 @@ export function RenderedUI({
     const changed = Object.keys(res.patch).length > 0;
     if (changed) commit(res.patch);
     void runHostOps(res.hostOps, {
-      notice, sendMessage,
+      notice, sendMessage, toolBroker, commitState: commit,
       clipboard: navigator.clipboard,
       openWindow: (...args) => window.open(...args),
     });

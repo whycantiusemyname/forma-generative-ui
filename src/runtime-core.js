@@ -525,7 +525,7 @@ function utf8ByteLength(str) {
   return bytes;
 }
 
-function assertProtocolJson(value, depth = 0, seen = new Set()) {
+export function assertProtocolJson(value, depth = 0, seen = new Set()) {
   if (depth > 6) throw Error("状态嵌套层级超过限制");
   if (value === null || typeof value === "boolean") return;
   if (typeof value === "number") {
@@ -748,13 +748,16 @@ export function executeAction({
       });
     }
     const read = (v) => resolveTemplate(v, scope, { budget, phase: "event" });
-    function write(key, v) {
+    function assertWritable(key) {
       if (
         !validName(key) ||
         ir.computedKeys.has(key) ||
         (ir.version === 2 && !ir.writableKeys.has(key))
       )
         throw Error("不可写的状态键 " + key);
+    }
+    function write(key, v) {
+      assertWritable(key);
       assertProtocolJson(v);
       patch[key] = draft[key] = v;
       if (!Object.hasOwn(located.locals, key)) scope[key] = v;
@@ -843,6 +846,35 @@ export function executeAction({
                 rows.map((r) => (r === matches[0] ? { ...r, ...fields } : r)),
               );
             }
+            break;
+          }
+          case "callTool": {
+            const tool = read(a.tool);
+            if (typeof tool !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(tool) || reserved.has(tool))
+              throw Error("工具名无效");
+            const args = Object.hasOwn(a, "args") ? read(a.args) : {};
+            assertProtocolJson(args);
+            if (!args || typeof args !== "object" || Array.isArray(args))
+              throw Error("工具参数需要对象");
+            const slotId = Object.hasOwn(a, "slotId") ? read(a.slotId) : target.id + ":" + tool;
+            if (typeof slotId !== "string" || !slotId.trim()) throw Error("工具槽位无效");
+            const confirmed = Object.hasOwn(a, "confirmed") ? a.confirmed : false;
+            if (typeof confirmed !== "boolean") throw Error("确认标记需要布尔值");
+            const op = { op: a.op, tool, args, slotId, confirmed };
+            for (const field of ["resultTarget", "statusTarget", "errorTarget"]) {
+              if (!Object.hasOwn(a, field)) continue;
+              const name = a[field];
+              assertWritable(name);
+              if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name)) throw Error("状态键名无效");
+              op[field] = name;
+            }
+            hostOps.push(op);
+            break;
+          }
+          case "openEntityDetail": {
+            const refId = read(a.refId);
+            if (typeof refId !== "string" || !refId.trim()) throw Error("实体引用无效");
+            hostOps.push({ op: a.op, refId });
             break;
           }
           case "openUrl": {

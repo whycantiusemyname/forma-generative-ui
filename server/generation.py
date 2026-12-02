@@ -445,6 +445,8 @@ ACTION_FIELDS = {
     "openUrl": ("url",),
     "send": ("message",),
     "toast": ("text",),
+    "callTool": ("tool",),
+    "openEntityDetail": ("refId",),
 }
 
 
@@ -476,6 +478,7 @@ def valid_actions(actions, count, depth=0):
             "update": ("byId", "where"),
             "reset": ("targets",),
             "copy": ("notice",),
+            "callTool": ("args", "slotId", "resultTarget", "statusTarget", "errorTarget", "confirmed"),
             "push": ("prepend",),
             "if": ("else",),
         }
@@ -483,6 +486,18 @@ def valid_actions(actions, count, depth=0):
             return False
         if not safe_template(action):
             return False
+        if op == "callTool":
+            name = action["tool"]
+            if (not isinstance(name, str) or not store.KEY.fullmatch(name) or name in store.UNSAFE
+                    or not isinstance(action.get("args", {}), dict)
+                    or not isinstance(action.get("confirmed", False), bool)):
+                return False
+            for field in ("resultTarget", "statusTarget", "errorTarget"):
+                if field in action and not store.valid_name(action[field]):
+                    return False
+        for field in ("slotId", "refId"):
+            if field in action and not (isinstance(action[field], str) and action[field].strip()):
+                return False
         if op == "send" and i != len(sequence) - 1:
             return False
         if any(
