@@ -168,3 +168,34 @@ class Repair(unittest.TestCase):
         ):
             reply, calls = self.run_turn([self.bad], **options)
             self.assertEqual((reply["status"], len(calls)), (status, 1))
+
+    def test_computed_t_allowed_and_meta_failure_triggers_repair(self):
+        self.assertIsNone(
+            generation.normalize_control(
+                "computed", {"items": [{"name": "t", "expr": "{{2}}"}]}, set()
+            )
+        )
+        bad_computed = {
+            "id": "physics",
+            "parent": "root",
+            "type": "computed",
+            "props": {"items": [{"name": "pi", "expr": "{{3}}"}]},
+        }
+        good_computed = {
+            "id": "physics",
+            "parent": "root",
+            "type": "computed",
+            "props": {"items": [{"name": "t", "expr": "{{3}}"}]},
+        }
+        view = {
+            "id": "read",
+            "parent": "root",
+            "type": "text",
+            "props": {"text": "{{t}}"},
+        }
+        reply, calls = self.run_turn([bad_computed, view], [good_computed, view])
+        self.assertEqual(
+            (reply["status"], reply["error"], len(calls)), ("done", "", 2)
+        )
+        self.assertEqual(reply["nodes"], [good_computed, view])
+        self.assertIn("pi", calls[1].args[2][-1]["content"])

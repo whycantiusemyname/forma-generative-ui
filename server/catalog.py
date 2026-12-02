@@ -58,7 +58,10 @@ def signature(name, schema):
 COMPONENTS.update({name: signature(name, schema) for name, schema in FOCUSED.items()})
 PROTOCOL = (HERE / "protocol.txt").read_text(encoding="utf-8").strip()
 ROUTES = [
-    (r"动态列表|筛选|监控|增删|表单|联动|crud|dynamic list|filter|monitor|\bforms?\b", "dynamic"),
+    (
+        r"动态列表|筛选|监控|增删|表单|联动|实验|记录|对比|沙盘|试射|模拟|仿真|调试|筹备|计算器|交互|复习卡|crud|dynamic list|filter|monitor|\bforms?\b|simulat|workbench|sandbox",
+        "dynamic",
+    ),
     (r"\bsvg\b|矢量|插画|插图|示意图|画一|画个|画张|手绘|绘制|贺卡|生日礼物|illustration|vector drawing", "svg vector"),
     (r"测验|出.{0,3}题|选择题|quiz|trivia|flash.?card|记忆卡|抽认卡", "quiz flashcard"),
     (r"颜色|配色|混色|灰度|rgb|colou?r|色块", "swatch color slider stat"),

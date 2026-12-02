@@ -128,3 +128,14 @@ test("svg markup decodes XML comparison entities inside {{...}} without warnings
   assert.deepEqual(view.warnings, []);
   assert.equal(view.roots[0].props.markup, "<svg viewBox='0 0 100 40'><text>←</text></svg>");
 });
+test("state and computed may declare t for physics/time models without breaking default t", () => {
+  const nodes = [
+    { type: "protocol", id: "p", props: { version: 2 } },
+    { type: "state", id: "s", props: { values: { progress: 0.5, flight: 4 } } },
+    { type: "computed", id: "c", props: { items: [{ name: "t", expr: "{{progress * flight}}" }] } },
+    { type: "text", id: "read", props: { text: "{{fixed(t, 2)}} s" } },
+  ];
+  const view = evaluateTree({ nodes });
+  assert.deepEqual(view.warnings, []);
+  assert.equal(view.roots[0].props.text, "2.00 s");
+});

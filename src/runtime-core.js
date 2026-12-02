@@ -191,7 +191,6 @@ const protectedNames = new Set([
   "pi",
   "PI",
   "e",
-  "t",
   "$value",
   "$index",
 ]);
@@ -305,12 +304,12 @@ export function computeEnv(ir, state = {}, extra = {}, budget = newBudget()) {
   const values = { ...defaults, ...state },
     computed = Object.create(null);
   const env = {
+    t: 0,
+    ...extra,
     ...values,
     pi: Math.PI,
     PI: Math.PI,
     e: Math.E,
-    t: 0,
-    ...extra,
   };
   const diagnostics = [...ir.diagnostics];
   for (const { name, expr } of ir.computedDecls) {

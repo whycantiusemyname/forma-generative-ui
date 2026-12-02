@@ -678,6 +678,8 @@ def generate(
     ignored = 0
     declared, meta_ids, dynamic_ancestors = set(), set(), set()
     diagnostic_count = 0
+    failed_meta_kinds = set()
+    accepted_meta_kinds = set()
 
     def diagnostic(ident, field, message, severity="error"):
         nonlocal diagnostic_count
@@ -771,10 +773,34 @@ def generate(
             field = normalize_control(kind, props, declared)
         if field:
             ignored += 1
-            diagnostic(ident, field, f"{kind} 的 {field} 无效，已略过。")
+            if kind in ("state", "computed"):
+                failed_meta_kinds.add(kind)
+            detail_msg = f"{kind} 的 {field} 无效，已略过。"
+            if field == "name" and kind in ("state", "computed"):
+                raw_names = (
+                    list(store.state_values(props))
+                    if kind == "state"
+                    else [
+                        it.get("name")
+                        for it in (store.computed_items(props) or [])
+                        if isinstance(it, dict)
+                    ]
+                )
+                seen = set()
+                bad = []
+                for nm in raw_names:
+                    if not store.valid_name(nm) or nm in declared or nm in seen:
+                        bad.append(str(nm))
+                    seen.add(nm)
+                if bad:
+                    detail_msg = (
+                        f"{kind} 的 name（{', '.join(bad[:6])}）无效或重复，已略过。"
+                    )
+            diagnostic(ident, field, detail_msg)
             return None
         if kind in store.META:
             meta_ids.add(ident)
+            accepted_meta_kinds.add(kind)
         else:
             parents[ident] = parents[parent] + 1
             if kind == "each" or "when" in node or parent in dynamic_ancestors:
@@ -800,18 +826,23 @@ def generate(
         if (
             finished
             and not cancel.is_set()
-            and len(parents) == 1
+            and (len(parents) == 1 or bool(failed_meta_kinds - accepted_meta_kinds))
             and ignored
             and diagnostics
             and callable(retry)
         ):
             repaired = True
+            failed_meta_kinds.clear()
+            accepted_meta_kinds.clear()
             note("repair", "根据校验诊断自动修复")
             emit("repair", {"event": events[-1]})
             finished, ignored, intro = False, 0, ""
             nodes.clear()
+            parents.clear()
+            parents["root"] = 0
             declared.clear()
             meta_ids.clear()
+            dynamic_ancestors.clear()
             store.save_reply(mid, intro, nodes, events)
             emit("linked", {"text": intro, "nodes": []})
             yield from retry(build_repair_feedback(diagnostics))

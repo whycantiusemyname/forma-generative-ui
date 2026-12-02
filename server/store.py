@@ -239,7 +239,7 @@ def valid_activity_state(value):
 
 META = {"protocol", "state", "computed"}
 UNSAFE = {"__proto__", "constructor", "prototype"}
-RESERVED = UNSAFE | {"pi", "PI", "e", "t", "$value", "$index"}
+RESERVED = UNSAFE | {"pi", "PI", "e", "$value", "$index"}
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
 
 
