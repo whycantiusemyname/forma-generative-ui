@@ -874,6 +874,259 @@ OBSERVATORY = example(
 )
 
 
+SENSORS = example(
+    "sensors",
+    "传感器监控台",
+    "交互监控",
+    "调整告警阈值，筛选设备，记录并提交逐台巡检备注。",
+    "wave",
+    "teal",
+    "创建一个可以按告警状态筛选、添加设备和填写巡检备注的监控台。",
+    "已创建动态传感器监控台，支持阈值联动、筛选、逐行调节与备注提交。",
+    [
+        node("proto", "protocol", "root", version=2),
+        node(
+            "app_state",
+            "state",
+            "root",
+            values={
+                "threshold": 60,
+                "filter": "all",
+                "draftName": "",
+                "sensors": [
+                    {
+                        "id": "s1",
+                        "name": "温度传感器",
+                        "temperature": 42,
+                        "note": "正常巡检",
+                    },
+                    {
+                        "id": "s2",
+                        "name": "压力传感器",
+                        "temperature": 75,
+                        "note": "需要复查",
+                    },
+                    {"id": "s3", "name": "湿度传感器", "temperature": 55, "note": ""},
+                ],
+            },
+        ),
+        node(
+            "app_computed",
+            "computed",
+            "root",
+            items=[
+                {"name": "totalCount", "expr": "{{len(sensors)}}"},
+                {
+                    "name": "alertCount",
+                    "expr": "{{count(sensors, s => s.temperature > threshold)}}",
+                },
+                {
+                    "name": "visibleSensors",
+                    "expr": "{{filter(sensors, s => filter === 'all' ? true : (filter === 'alert' ? s.temperature > threshold : s.temperature <= threshold))}}",
+                },
+                {"name": "hasVisible", "expr": "{{len(visibleSensors) > 0}}"},
+            ],
+        ),
+        node(
+            "root_card",
+            "card",
+            "root",
+            title="环境监控中心",
+            subtitle="共 {{totalCount}} 台 · 告警 {{alertCount}} 台",
+        ),
+        node("controls_row", "row", "root_card", gap="md", align="center"),
+        node(
+            "threshold_slider",
+            "slider",
+            "controls_row",
+            label="报警阈值",
+            min=20,
+            max=100,
+            step=5,
+            unit="°C",
+            value="{{threshold}}",
+            on={"change": {"op": "set", "target": "threshold", "value": "{{$value}}"}},
+        ),
+        node(
+            "filter_segments",
+            "segments",
+            "controls_row",
+            label="设备筛选",
+            options=[
+                {"label": "全部", "value": "all"},
+                {"label": "告警", "value": "alert"},
+                {"label": "正常", "value": "normal"},
+            ],
+            value="{{filter}}",
+            on={"change": {"op": "set", "target": "filter", "value": "{{$value}}"}},
+        ),
+        node("toolbar_row", "row", "root_card", gap="sm", align="center"),
+        node(
+            "draft_input",
+            "input",
+            "toolbar_row",
+            label="新设备名称",
+            placeholder="输入中文或型号…",
+            value="{{draftName}}",
+            on={"change": {"op": "set", "target": "draftName", "value": "{{$value}}"}},
+        ),
+        node(
+            "add_btn",
+            "button",
+            "toolbar_row",
+            label="添加设备",
+            on={
+                "click": [
+                    {
+                        "op": "if",
+                        "test": "{{trim(draftName) !== ''}}",
+                        "then": [
+                            {
+                                "op": "push",
+                                "target": "sensors",
+                                "item": {
+                                    "id": "{{uid('s')}}",
+                                    "name": "{{trim(draftName)}}",
+                                    "temperature": 35,
+                                    "note": "",
+                                },
+                            },
+                            {"op": "set", "target": "draftName", "value": ""},
+                        ],
+                        "else": [{"op": "toast", "text": "请先输入设备名称"}],
+                    }
+                ]
+            },
+        ),
+        node(
+            "copy_btn",
+            "button",
+            "toolbar_row",
+            label="复制摘要",
+            variant="outline",
+            on={
+                "click": {
+                    "op": "copy",
+                    "text": "设备总数：{{totalCount}}，告警数：{{alertCount}}（阈值 {{threshold}}°C）",
+                    "notice": "监控摘要已复制",
+                }
+            },
+        ),
+        node(
+            "reset_btn",
+            "button",
+            "toolbar_row",
+            label="恢复默认",
+            variant="ghost",
+            on={"click": {"op": "reset"}},
+        ),
+        {**node("empty_group", "group", "root_card"), "when": "{{!hasVisible}}"},
+        node("empty_text", "text", "empty_group", text="当前筛选下暂无设备。"),
+        {
+            **node("list_stack", "stack", "root_card", gap="sm"),
+            "when": "{{hasVisible}}",
+        },
+        node(
+            "sensor_loop",
+            "each",
+            "list_stack",
+            **{
+                "in": "{{visibleSensors}}",
+                "as": "sensor",
+                "index": "i",
+                "key": "{{sensor.id}}",
+                "source": "sensors",
+            },
+        ),
+        node(
+            "sensor_card",
+            "card",
+            "sensor_loop",
+            title="{{sensor.name}}",
+            subtitle="当前读数：{{sensor.temperature}}°C",
+        ),
+        {
+            **node(
+                "badge_alert",
+                "badge",
+                "sensor_card",
+                text="超出阈值",
+                tone="rose",
+                pill=True,
+            ),
+            "when": "{{sensor.temperature > threshold}}",
+        },
+        {
+            **node(
+                "badge_ok", "badge", "sensor_card", text="正常", tone="green", pill=True
+            ),
+            "when": "{{sensor.temperature <= threshold}}",
+        },
+        node(
+            "sensor_slider",
+            "slider",
+            "sensor_card",
+            label="模拟温度",
+            min=0,
+            max=100,
+            step=1,
+            unit="°C",
+            value="{{sensor.temperature}}",
+            on={
+                "change": {
+                    "op": "update",
+                    "target": "sensors",
+                    "byId": "{{sensor.id}}",
+                    "patch": {"temperature": "{{$value}}"},
+                }
+            },
+        ),
+        node(
+            "sensor_form",
+            "form",
+            "sensor_card",
+            action="send",
+            message="请分析设备「{{sensor.name}}」({{sensor.temperature}}°C)\n备注：{{sensor.note}}",
+        ),
+        node(
+            "sensor_note_input",
+            "input",
+            "sensor_form",
+            label="巡检备注",
+            placeholder="输入备注后回车提交",
+            required=True,
+            value="{{sensor.note}}",
+            on={
+                "change": {
+                    "op": "update",
+                    "target": "sensors",
+                    "byId": "{{sensor.id}}",
+                    "patch": {"note": "{{$value}}"},
+                }
+            },
+        ),
+        node(
+            "sensor_submit_btn",
+            "button",
+            "sensor_form",
+            label="发起诊断",
+            submit=True,
+            disabled="{{!trim(sensor.note)}}",
+        ),
+        node(
+            "sensor_delete_btn",
+            "button",
+            "sensor_card",
+            label="移除",
+            variant="ghost",
+            on={
+                "click": {"op": "remove", "target": "sensors", "byId": "{{sensor.id}}"}
+            },
+        ),
+    ],
+)
+
+
 EXAMPLES = {
     e["key"]: e
     for e in (
@@ -887,6 +1140,7 @@ EXAMPLES = {
         KERNEL,
         STUDY,
         OBSERVATORY,
+        SENSORS,
         catalogue(),
         example(
             "styles",
