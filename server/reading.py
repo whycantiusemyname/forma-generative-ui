@@ -12,8 +12,16 @@ def series_row(props):
 def description(nodes):
     """Build a readable, model-independent alternative to the interactive view."""
     lines = []
+    hidden = set()
     for node in nodes:
         kind, p = node["type"], node["props"]
+        if kind in ("state", "protocol", "computed") or node.get("parent") in hidden or "when" in node or "when" in p:
+            hidden.add(node["id"])
+            continue
+        if kind == "each":
+            lines.append("- 动态列表根据当前数据逐项显示。")
+            hidden.add(node["id"])
+            continue
         title = p.get("label") or p.get("title") or ""
         if kind in (
             "card",

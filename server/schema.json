@@ -1,0 +1,1226 @@
+{
+  "protocol": {
+    "props": {
+      "version": {
+        "type": "number",
+        "phase": "literal",
+        "required": true,
+        "enum": [
+          2
+        ]
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "state": {
+    "props": {
+      "values": {
+        "type": "object",
+        "phase": "literal",
+        "required": false
+      },
+      "name": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "initial": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false,
+    "description": "Root literal declarations: values object or name plus initial."
+  },
+  "computed": {
+    "props": {
+      "items": {
+        "type": "array",
+        "phase": "literal",
+        "required": false
+      },
+      "values": {
+        "type": "object",
+        "phase": "literal",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false,
+    "description": "Root ordered items [{name,expr}]."
+  },
+  "each": {
+    "props": {
+      "in": {
+        "type": "string",
+        "phase": "render",
+        "required": true
+      },
+      "as": {
+        "type": "string",
+        "phase": "literal",
+        "required": true
+      },
+      "key": {
+        "type": "string",
+        "phase": "render",
+        "required": true
+      },
+      "index": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "source": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": "*",
+    "writableBind": false,
+    "description": "Repeats children using a stable business key in the item scope."
+  },
+  "group": {
+    "props": {},
+    "events": [],
+    "children": "*",
+    "writableBind": false,
+    "description": "Transparent conditional container."
+  },
+  "card": {
+    "props": {
+      "title": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "subtitle": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "icon": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "tone": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "theme": {
+        "type": "string",
+        "phase": "render",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      "variant": {
+        "type": "string",
+        "phase": "render",
+        "required": false,
+        "enum": [
+          "outline",
+          "soft",
+          "plain",
+          "tinted"
+        ]
+      },
+      "radius": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "padding": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "gap": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": "*",
+    "writableBind": false
+  },
+  "box": {
+    "props": {
+      "direction": {
+        "type": "string",
+        "phase": "render",
+        "required": false,
+        "enum": [
+          "row",
+          "col"
+        ]
+      },
+      "gap": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "padding": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "radius": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "background": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "border": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "align": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "justify": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "wrap": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": "*",
+    "writableBind": false
+  },
+  "grid": {
+    "props": {
+      "columns": {
+        "type": "number",
+        "phase": "render",
+        "required": false,
+        "min": 1,
+        "max": 4
+      },
+      "gap": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": "*",
+    "writableBind": false
+  },
+  "row": {
+    "props": {
+      "align": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "gap": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": "*",
+    "writableBind": false
+  },
+  "stack": {
+    "props": {
+      "gap": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": "*",
+    "writableBind": false
+  },
+  "heading": {
+    "props": {
+      "text": {
+        "type": "string",
+        "phase": "render",
+        "required": true
+      },
+      "level": {
+        "type": "number",
+        "phase": "render",
+        "required": false,
+        "enum": [
+          2,
+          3
+        ]
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "text": {
+    "props": {
+      "text": {
+        "type": "string",
+        "phase": "render",
+        "required": true
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "title": {
+    "props": {
+      "text": {
+        "type": "string",
+        "phase": "render",
+        "required": true
+      },
+      "size": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "weight": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "textAlign": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "caption": {
+    "props": {
+      "text": {
+        "type": "string",
+        "phase": "render",
+        "required": true
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "badge": {
+    "props": {
+      "text": {
+        "type": "string",
+        "phase": "render",
+        "required": true
+      },
+      "tone": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "pill": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "variant": {
+        "type": "string",
+        "phase": "render",
+        "required": false,
+        "enum": [
+          "solid",
+          "outline",
+          "ghost"
+        ]
+      },
+      "size": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "divider": {
+    "props": {},
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "progress": {
+    "props": {
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": true
+      },
+      "max": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "unit": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "tone": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "stat": {
+    "props": {
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": true
+      },
+      "note": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "unit": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "tone": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false
+  },
+  "form": {
+    "props": {
+      "action": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "message": {
+        "type": "string",
+        "phase": "event",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "submit"
+    ],
+    "children": "*",
+    "writableBind": true
+  },
+  "input": {
+    "props": {
+      "placeholder": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "default": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "required": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "change"
+    ],
+    "children": [],
+    "writableBind": true
+  },
+  "number": {
+    "props": {
+      "min": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "max": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "step": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "unit": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "default": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "required": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "change"
+    ],
+    "children": [],
+    "writableBind": true
+  },
+  "textarea": {
+    "props": {
+      "placeholder": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "rows": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "autoResize": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "maxRows": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "default": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "required": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "change"
+    ],
+    "children": [],
+    "writableBind": true
+  },
+  "slider": {
+    "props": {
+      "min": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "max": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "step": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "unit": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "digits": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "showLabel": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "showValue": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "marks": {
+        "type": "array",
+        "phase": "render",
+        "required": false
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "default": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "required": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "change"
+    ],
+    "children": [],
+    "writableBind": true
+  },
+  "checkbox": {
+    "props": {
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "default": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "required": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "change"
+    ],
+    "children": [],
+    "writableBind": true
+  },
+  "toggle": {
+    "props": {
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "default": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "required": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "change"
+    ],
+    "children": [],
+    "writableBind": true
+  },
+  "select": {
+    "props": {
+      "options": {
+        "type": "array",
+        "phase": "render",
+        "required": true
+      },
+      "searchable": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "clearable": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "default": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "required": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "change"
+    ],
+    "children": [],
+    "writableBind": true,
+    "description": "Options are strings or {label,value}."
+  },
+  "segments": {
+    "props": {
+      "options": {
+        "type": "array",
+        "phase": "render",
+        "required": true
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "default": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "required": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "change"
+    ],
+    "children": [],
+    "writableBind": true,
+    "description": "Options are strings or {label,value}."
+  },
+  "button": {
+    "props": {
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "icon": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "action": {
+        "type": "string",
+        "phase": "literal",
+        "required": false,
+        "enum": [
+          "reset",
+          "set",
+          "send"
+        ]
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "value": {
+        "type": "any",
+        "phase": "render",
+        "required": false
+      },
+      "message": {
+        "type": "string",
+        "phase": "event",
+        "required": false
+      },
+      "submit": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "loading": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "size": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "pill": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "block": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "variant": {
+        "type": "string",
+        "phase": "render",
+        "required": false,
+        "enum": [
+          "solid",
+          "outline",
+          "ghost"
+        ]
+      },
+      "on": {
+        "type": "object",
+        "phase": "event",
+        "required": false
+      }
+    },
+    "events": [
+      "click"
+    ],
+    "children": [],
+    "writableBind": true
+  },
+  "table": {
+    "props": {
+      "columns": {
+        "type": "array",
+        "phase": "render",
+        "required": false
+      },
+      "rows": {
+        "type": "array",
+        "phase": "render",
+        "required": false
+      },
+      "stickyHeader": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "dividers": {
+        "type": "string",
+        "phase": "render",
+        "required": false,
+        "enum": [
+          "rows",
+          "all",
+          "none"
+        ]
+      }
+    },
+    "events": [],
+    "children": [
+      "table-section",
+      "table-row"
+    ],
+    "writableBind": false,
+    "description": "Flat columns and rows or separate child records for incremental rows."
+  },
+  "table-section": {
+    "props": {
+      "header": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [
+      "table-row"
+    ],
+    "writableBind": false
+  },
+  "table-row": {
+    "props": {
+      "header": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [
+      "table-cell"
+    ],
+    "writableBind": false
+  },
+  "table-cell": {
+    "props": {
+      "text": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "header": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "align": {
+        "type": "string",
+        "phase": "render",
+        "required": false,
+        "enum": [
+          "left",
+          "center",
+          "right"
+        ]
+      },
+      "rowSpan": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "colSpan": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": "*",
+    "writableBind": false
+  },
+  "list": {
+    "props": {
+      "items": {
+        "type": "array",
+        "phase": "render",
+        "required": false
+      },
+      "ordered": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "start": {
+        "type": "number",
+        "phase": "render",
+        "required": false
+      },
+      "marker": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "editable": {
+        "type": "boolean",
+        "phase": "render",
+        "required": false
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "inputLabel": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "addLabel": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "placeholder": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [
+      "list-item"
+    ],
+    "writableBind": true,
+    "description": "For an editable checklist set editable:true and bind; items are strings or {text,done}. Includes add, delete and filters."
+  },
+  "countdown": {
+    "props": {
+      "seconds": {
+        "type": "number",
+        "phase": "render",
+        "required": false,
+        "min": 1,
+        "max": 86400
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "label": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "startLabel": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "pauseLabel": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "resetLabel": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": true,
+    "description": "Built-in start, pause and reset with wall-clock recovery."
+  }
+}

@@ -9,7 +9,8 @@ from .preview import preview_record
 from .reading import description
 
 COMPONENTS = catalog.COMPONENTS
-KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
+KEY = store.KEY
+detect_protocol_version = store.detect_protocol_version
 
 
 def encodable(record):
@@ -17,7 +18,7 @@ def encodable(record):
     try:
         store.encode(record).encode("utf-8")
         return True
-    except UnicodeEncodeError:
+    except (UnicodeEncodeError, RecursionError):
         return False
 
 
@@ -51,6 +52,90 @@ class Records:
                 yield obj
 
 
+def summarize_v2(nodes, saved, budget):
+    summary = {
+        "protocolVersion": 2,
+        "truncated": True,
+        "state": {},
+        "computed": [],
+        "nodes": [],
+    }
+    values = dict(saved)
+    samples = {}
+    computed = []
+
+    def fits():
+        return len(store.encode(summary)) <= budget
+
+    for node in nodes:
+        p, kind = node["props"], node["type"]
+        if kind == "state":
+            values = {**store.state_values(p), **values}
+        elif kind == "computed":
+            computed.extend(item["name"] for item in store.computed_items(p))
+
+    def targets(actions):
+        for action in actions if isinstance(actions, list) else [actions]:
+            yield {k: action[k] for k in ("op", "target", "targets") if k in action}
+            for branch in ("then", "else"):
+                yield from targets(action.get(branch, []))
+
+    for node in nodes:
+        brief = {k: node[k] for k in ("id", "parent", "type", "when") if k in node}
+        p = node["props"]
+        if node["type"] == "each":
+            brief["each"] = p
+        if "bind" in p:
+            brief["bind"] = p["bind"]
+        if "on" in p:
+            brief["on"] = {
+                event: list(targets(actions)) for event, actions in p["on"].items()
+            }
+        summary["nodes"].append(brief)
+        if not fits():
+            summary["nodes"].pop()
+            break
+    for name in computed:
+        summary["computed"].append(name)
+        if not fits():
+            summary["computed"].pop()
+            break
+    for key, value in values.items():
+        if isinstance(value, list):
+            summary["state"][key] = {"type": "array", "count": len(value)}
+            samples[key] = value[:3]
+        else:
+            summary["state"][key] = {
+                "type": {
+                    dict: "object",
+                    str: "string",
+                    bool: "boolean",
+                    int: "number",
+                    float: "number",
+                    type(None): "null",
+                }[type(value)]
+            }
+            samples[key] = value
+        if not fits():
+            del summary["state"][key], samples[key]
+            break
+    for key, sample in samples.items():
+        info = summary["state"][key]
+        field = "sample" if info["type"] == "array" else "value"
+        if field == "sample":
+            info[field] = []
+            for item in sample:
+                info[field].append(item)
+                if not fits():
+                    info[field].pop()
+                    break
+        else:
+            info[field] = sample
+        if not fits():
+            del info[field]
+    return summary
+
+
 def context_for(chat, mid):
     history = [m for m in store.chat_detail(chat)["messages"] if m["id"] != mid][-12:]
     for message in history:
@@ -66,7 +151,15 @@ def context_for(chat, mid):
         text = m["text"] if current else m["text"][:2500]
         if m["role"] == "assistant" and m["nodes"]:
             fields = {"state": m["state"], "nodes": m["nodes"]}
-            if m is not latest or len(store.encode(fields)) > 9500:
+            budget = min(9500, remaining - len(text) - 34)
+            if (
+                store.detect_protocol_version(m["nodes"]) == 2
+                and len(store.encode(fields)) > budget
+            ):
+                fields = summarize_v2(m["nodes"], m["state"], budget)
+            elif store.detect_protocol_version(m["nodes"]) == 1 and (
+                m is not latest or len(store.encode(fields)) > 9500
+            ):
                 fields["nodes"] = [
                     {
                         "id": n["id"],
@@ -273,12 +366,205 @@ def model_records(chat, mid, cancel, api, effort="low", web_mode="auto"):
         )
 
 
+ACTION_FIELDS = {
+    "set": ("target", "value"),
+    "toggle": ("target",),
+    "reset": (),
+    "push": ("target", "item"),
+    "remove": ("target", "byId"),
+    "update": ("target", "byId", "patch"),
+    "if": ("test", "then"),
+    "copy": ("text",),
+    "openUrl": ("url",),
+    "send": ("message",),
+    "toast": ("text",),
+}
+
+
+def safe_template(value):
+    if isinstance(value, dict):
+        return all(k not in store.UNSAFE and safe_template(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(map(safe_template, value))
+    return True
+
+
+def valid_actions(actions, count, depth=0):
+    if depth > 6:
+        return False
+    sequence = actions if isinstance(actions, list) else [actions]
+    for i, action in enumerate(sequence):
+        count[0] += 1
+        if not isinstance(action, dict) or count[0] > 64:
+            return False
+        op = action.get("op")
+        if (
+            not isinstance(op, str)
+            or op not in ACTION_FIELDS
+            or any(k not in action for k in ACTION_FIELDS[op])
+        ):
+            return False
+        optional = {
+            "reset": ("targets",),
+            "copy": ("notice",),
+            "push": ("prepend",),
+            "if": ("else",),
+        }
+        if action.keys() - {"op", *ACTION_FIELDS[op], *optional.get(op, ())}:
+            return False
+        if not safe_template(action):
+            return False
+        if op == "send" and i != len(sequence) - 1:
+            return False
+        if any(
+            not isinstance(action[k], str)
+            for k in ("message", "text", "notice")
+            if k in action
+        ):
+            return False
+        if "target" in action and not store.valid_name(action["target"]):
+            return False
+        if (
+            op == "reset"
+            and "targets" in action
+            and not (
+                isinstance(action["targets"], list)
+                and all(map(store.valid_name, action["targets"]))
+            )
+        ):
+            return False
+        if op == "update" and not isinstance(action["patch"], dict):
+            return False
+        if op == "if" and not isinstance(action["test"], (str, bool)):
+            return False
+        if op == "if" and (
+            not valid_actions(action["then"], count, depth + 1)
+            or not valid_actions(action.get("else", []), count, depth + 1)
+        ):
+            return False
+        if op == "openUrl":
+            url = action["url"]
+            if not isinstance(url, str) or not (
+                re.fullmatch(r"\{\{.+?\}\}", url, re.DOTALL)
+                or re.match(r"https?://[^/\s]+", url, re.IGNORECASE)
+            ):
+                return False
+    return True
+
+
+def normalize_control(kind, props, declared):
+    """Return an invalid field, or commit the declaration after all checks pass."""
+    if kind == "protocol" and (
+        type(props.get("version")) is not int or props["version"] != 2
+    ):
+        return "version"
+    names = []
+    if kind == "state":
+        values = store.state_values(props)
+        if (
+            not isinstance(values, dict)
+            or not values
+            or len(values) > 180
+            or not all(map(store.valid_json, values.values()))
+        ):
+            return "values"
+        names = list(values)
+    elif kind == "computed":
+        items = store.computed_items(props)
+        if not isinstance(items, list) or not items:
+            return "items"
+        for item in items:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("expr"), str)
+                or not item["expr"].strip()
+            ):
+                return "items"
+            names.append(item.get("name"))
+        props.pop("values", None)
+        props["items"] = items
+    elif kind == "each":
+        if "index" in props and props["index"] == props.get("as"):
+            return "index"
+        for field in ("as", "source", "index"):
+            if (field == "as" or field in props) and not store.valid_name(
+                props.get(field)
+            ):
+                return field
+        for field in ("in", "key"):
+            if not isinstance(props.get(field), str) or not props[field].strip():
+                return field
+    if any(not store.valid_name(k) or k in declared for k in names) or len(
+        names
+    ) != len(set(names)):
+        return "name"
+    if "on" in props:
+        on = props["on"]
+        allowed = catalog.FOCUSED.get(kind, {}).get(
+            "events", ["change", "click", "submit"]
+        )
+        if (
+            not isinstance(on, dict)
+            or not on
+            or any(
+                event not in allowed or not valid_actions(actions, [0])
+                for event, actions in on.items()
+            )
+        ):
+            return "on"
+    declared.update(names)
+    return None
+
+
+def schema_warning(key, spec, props):
+    if key not in props:
+        return "缺少必填属性" if spec["required"] else None
+    value = props[key]
+    if spec["phase"] == "render" and isinstance(value, str) and "{{" in value:
+        return None
+    types = {
+        "string": str,
+        "number": (float, int),
+        "boolean": bool,
+        "array": list,
+        "object": dict,
+    }
+    expected = types.get(spec["type"])
+    if expected and (
+        not isinstance(value, expected)
+        or spec["type"] == "number"
+        and isinstance(value, bool)
+    ):
+        return "属性类型不匹配"
+    if "enum" in spec and value not in spec["enum"]:
+        return "属性值不在枚举范围"
+    if "min" in spec and not spec["min"] <= value <= spec["max"]:
+        return "属性值超出范围"
+    return None
+
+
 def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
     started = time.monotonic()
     intro, nodes, events = "", [], []
     parents = {"root": 0}
     status, error, finished = "done", "", False
     ignored = 0
+    declared, meta_ids, dynamic_ancestors = set(), set(), set()
+    diagnostic_count = 0
+
+    def diagnostic(ident, field, message, severity="error"):
+        nonlocal diagnostic_count
+        if diagnostic_count < 24:
+            diagnostic_count += 1
+            detail = {
+                "nodeId": ident if isinstance(ident, str) else "",
+                "field": field,
+                "message": message,
+                "stage": "accept",
+                "severity": severity,
+            }
+            note("diagnostic", message, **detail)
+            emit("diagnostic", {**detail, "event": events[-1]})
 
     def note(kind, label, **details):
         events.append(
@@ -312,6 +598,7 @@ def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
             or kind not in COMPONENTS
             or not isinstance(ident, str)
             or not KEY.fullmatch(ident)
+            or ident in meta_ids
             or ident in parents
             or not isinstance(parent, str)
             or parent not in parents
@@ -322,11 +609,52 @@ def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
         ):
             if not preview and kind not in ("done", "end"):
                 ignored += 1
+                bad_parent = not isinstance(parent, str) or parent not in parents
+                diagnostic(
+                    ident,
+                    "parent" if bad_parent else "node",
+                    "父节点未被接收，子节点已略过。"
+                    if bad_parent
+                    else "组件记录无效。",
+                )
             return None
+        props = dict(props)
         node = {"id": ident, "type": kind, "parent": parent, "props": props}
+        if "when" in props or "when" in item:
+            condition = props.pop("when", None)
+            node["when"] = item.get("when", condition)
         if preview:
+            if (
+                kind in store.META
+                or kind in ("each", "group")
+                or "when" in node
+                or "on" in props
+                or parent in dynamic_ancestors
+            ):
+                return None
             return "preview", {"node": node}
-        parents[ident] = parents[parent] + 1
+        if kind in store.META and (
+            item.get("parent") != "root" or len(parents) > 1 or "when" in node
+        ):
+            field = "parent"
+        elif "when" in node and not isinstance(node["when"], (str, bool)):
+            field = "when"
+        else:
+            field = normalize_control(kind, props, declared)
+        if field:
+            ignored += 1
+            diagnostic(ident, field, f"{kind} 的 {field} 无效，已略过。")
+            return None
+        if kind in store.META:
+            meta_ids.add(ident)
+        else:
+            parents[ident] = parents[parent] + 1
+            if kind == "each" or "when" in node or parent in dynamic_ancestors:
+                dynamic_ancestors.add(ident)
+            for key, spec in catalog.FOCUSED.get(kind, {}).get("props", {}).items():
+                warning = schema_warning(key, spec, props)
+                if warning:
+                    diagnostic(ident, key, f"{kind}.{key} {warning}。", "warning")
         nodes.append(node)
         note("node", kind)
         return "node", {"node": node}
@@ -389,7 +717,7 @@ def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
             status = "stopped"
         elif not finished:
             status, error = "interrupted", "连接提前结束，可以重试这一轮。"
-        elif not intro and not nodes:
+        elif not intro and len(parents) == 1:
             status, error = "error", "这一轮没有得到可显示的组件，可以重试。"
         if ignored and status == "done":
             error = "部分不完整或不支持的组件已略过。"

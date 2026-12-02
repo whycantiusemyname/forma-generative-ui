@@ -1,9 +1,11 @@
 import json
+import math
 import re
 import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
+
 from .config import OPENAI_MODEL
 from .examples import EXAMPLES
 from .reading import description
@@ -105,7 +107,10 @@ def message(r):
         out[key] = json.loads(out[key])
     if out["role"] == "assistant" and out["status"] != "example":
         start = next((e for e in out["events"] if e["kind"] == "start"), {})
-        out["model"] = start.get("model") or (OPENAI_MODEL if out["status"] != "streaming" else None)
+        out["model"] = start.get("model") or (
+            OPENAI_MODEL if out["status"] != "streaming" else None
+        )
+    out["protocolVersion"] = detect_protocol_version(out["nodes"])
     display = out.pop("display_nodes", None)
     if display is not None:
         out["displayNodes"] = json.loads(display)
@@ -126,7 +131,8 @@ def chat_detail(chat):
                 for r in c.execute(
                     """SELECT m.*, v.nodes AS display_nodes FROM messages AS m
                        LEFT JOIN message_views AS v ON v.message_id=m.id
-                       WHERE m.chat=? ORDER BY m.seq""", (chat,)
+                       WHERE m.chat=? ORDER BY m.seq""",
+                    (chat,),
                 )
             ],
         }
@@ -197,15 +203,165 @@ def save_reply(mid, intro, nodes, events, status="streaming", error=""):
         )
 
 
+def valid_activity_state(value):
+    if not isinstance(value, dict):
+        return False
+    if value.keys() in ({"remainingMs"}, {"deadlineMs"}):
+        number = next(iter(value.values()))
+        maximum = 86400000 if "remainingMs" in value else 8640000000000000
+        return type(number) is int and 0 <= number <= maximum
+    if value.keys() != {"rows", "filter"} or value["filter"] not in (
+        "all",
+        "open",
+        "done",
+    ):
+        return False
+    rows = value["rows"]
+    if not isinstance(rows, list) or len(rows) > 64:
+        return False
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != {"id", "text", "done"}:
+            return False
+        ident, text = row["id"], row["text"]
+        if (
+            not isinstance(ident, str)
+            or not re.fullmatch(r"[\w-]{1,64}", ident)
+            or ident in seen
+            or not isinstance(text, str)
+            or not 1 <= len(text) <= 160
+            or type(row["done"]) is not bool
+        ):
+            return False
+        seen.add(ident)
+    return True
+
+
+META = {"protocol", "state", "computed"}
+UNSAFE = {"__proto__", "constructor", "prototype"}
+RESERVED = UNSAFE | {"pi", "PI", "e", "t", "$value", "$index"}
+KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
+
+
+def valid_name(key):
+    return isinstance(key, str) and KEY.fullmatch(key) and key not in RESERVED
+
+
+def detect_protocol_version(nodes):
+    for node in nodes:
+        props = node.get("props", {})
+        kind = node.get("type")
+        if (
+            kind in ("state", "computed", "each", "group")
+            or kind == "protocol"
+            and props.get("version") == 2
+            or "when" in node
+            or "when" in props
+            or "on" in props
+        ):
+            return 2
+    return 1
+
+
+def valid_json(value, depth=0):
+    if depth > 6:
+        return False
+    if isinstance(value, list):
+        return len(value) <= 200 and all(valid_json(v, depth + 1) for v in value)
+    if isinstance(value, dict):
+        return len(value) <= 64 and all(
+            isinstance(k, str) and k not in UNSAFE and valid_json(v, depth + 1)
+            for k, v in value.items()
+        )
+    if isinstance(value, str):
+        return len(value) <= 4000
+    return value is None or isinstance(value, (int, float)) and finite(value)
+
+
+def finite(value):
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def state_values(props):
+    if "values" in props:
+        return props["values"]
+    if isinstance(props.get("name"), str) and "initial" in props:
+        return {props["name"]: props["initial"]}
+    return {}
+
+
+def computed_items(props):
+    if "items" in props:
+        return props["items"]
+    values = props.get("values")
+    if isinstance(values, dict):
+        return [{"name": k, "expr": v} for k, v in values.items()]
+    return []
+
+
+def validate_changes(nodes, changes):
+    v2 = detect_protocol_version(nodes) == 2
+    if not isinstance(changes, dict) or len(changes) > (180 if v2 else 160):
+        raise ValueError("状态格式不正确。")
+    activities, writable, computed = {}, set(), set()
+    for node in nodes:
+        kind, p = node["type"], node["props"]
+        bind = p.get("bind")
+        activity = kind == "countdown" or kind == "list" and p.get("editable") is True
+        if activity and not bind:
+            bind = node["id"]
+        if isinstance(bind, str):
+            writable.add(bind)
+            if activity:
+                activities[bind] = kind
+        if kind == "state":
+            writable.update(state_values(p))
+        elif kind == "computed":
+            computed.update(item["name"] for item in computed_items(p))
+    for key, value in changes.items():
+        if not isinstance(key, str) or not KEY.fullmatch(key) or key in UNSAFE:
+            raise ValueError("状态名不正确。")
+        if v2 and (key not in writable or key in computed or key in RESERVED):
+            raise ValueError("状态未声明或只读。")
+        if key in activities:
+            valid = valid_activity_state(value) and (
+                ("rows" in value) == (activities[key] == "list")
+            )
+        elif v2:
+            valid = valid_json(value)
+        else:
+            valid = (
+                isinstance(value, str)
+                and len(value) <= 3000
+                or isinstance(value, (int, float))
+                and finite(value)
+                or isinstance(value, list)
+                and len(value) <= 32
+                and all(isinstance(v, str) and len(v) <= 80 for v in value)
+            )
+        if not valid:
+            raise ValueError("状态值不正确。")
+    return v2
+
+
 def change_state(mid, changes):
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT state,role FROM messages WHERE id=?", (mid,)).fetchone()
+        row = c.execute(
+            "SELECT state,role,nodes FROM messages WHERE id=?", (mid,)
+        ).fetchone()
         if not row or row["role"] != "assistant":
             raise KeyError(mid)
         state = json.loads(row["state"])
+        v2 = validate_changes(json.loads(row["nodes"]), changes)
         state.update(changes)
         if len(state) > 180:
             raise ValueError("该回答的状态项过多。")
-        c.execute("UPDATE messages SET state=? WHERE id=?", (encode(state), mid))
+        data = encode(state)
+        if v2 and len(data.encode("utf-8")) > 128000:
+            raise ValueError("状态内容过长。")
+        c.execute("UPDATE messages SET state=? WHERE id=?", (data, mid))
         return state
