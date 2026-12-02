@@ -1,25 +1,43 @@
-# Forma · 对话里的生成式 UI
+# Forma (DSL v2) · 对话里的生成式 UI
 
-向模型提一个问题，它可以回一段话，也可以画一幅图，给图配上能拖动的滑块。Forma 是一个可在本机运行的学习项目。打开回答的检查器，可以从模型交付的组件描述，一直看到浏览器画出的元素和保存的控件值。
+> 本仓库基于 [Jackzhang144/forma-generative-ui](https://github.com/Jackzhang144/forma-generative-ui)（`8880e5a`）深度升级，在完全向后兼容原版 NDJSON v1 协议和历史会话的前提下，引入了**声明式响应式 DSL v2 运行时**、**图面直驱交互**、**卡片内声明式工具调用**、**多供应商与多模态附件**以及**真实运行态行为评测体系**。
+
+向模型提一个问题，它可以回一段话，也可以直接生成一个自带状态、派生计算、动态列表、实时图面联动与本地工具回填的微型交互应用。打开回答的检查器，可以从模型交付的组件描述，一直看到 Web Worker 的运行态结果和本地保存的控件值。
 
 ![拖动角度滑块，模型绘制的灯塔光束随之旋转](docs/assets/lighthouse-drag.gif)
 
-GPT-6.2 Sol 写出了这座灯塔、海浪和光束的 SVG 路径。动图录自实际组件：滑块从 25° 拖到 5°，再调到 62° 并回到起点，浏览器每次只更新光束的角度。[查看静态 SVG](docs/assets/lighthouse.svg) · [阅读实现原理](docs/chatgpt-generative-ui.md#模型怎样自己画-svg)
+GPT-6.2 Sol 写出了这座灯塔、海浪和光束的 SVG 路径。动图录自实际组件：滑块从 25° 拖到 5°，再调到 62° 并回到起点，浏览器每次只更新光束的角度。[查看静态 SVG](docs/assets/lighthouse.svg) · [阅读原版实现原理](docs/chatgpt-generative-ui.md#模型怎样自己画-svg) · [DSL v2 设计方案](docs/dsl-v2-plan.md)
+
+---
+
+## 本分支相比原仓库的核心升级
+
+| 方向 | 原仓库边界 | 本仓库（DSL v2）能力 |
+| --- | --- | --- |
+| **通用动态组件树** | 仅支持标量控件绑定与写死的纯文本 `EditableList`（最多 64 行），无法按结构化数据动态渲染/删改任意组件树，且难以跨区联动。 | 引入 `protocol(version: 2)`、`state`、`computed`、`each`（稳定 `key`）、`when` 与 `group`，配合原子多步动作（`set / toggle / push / update(byId\|where) / remove(byId\|where) / reset / if / copy / openUrl / send / toast`）与 128 KB 事务性 JSON 状态持久化；单步校验失败整笔回滚。 |
+| **表达式与物理/集合计算** | 仅支持基础算术与三元表达式。 | 受限 AST 求值器新增 `len / filter / count / find / some / every / includes / map / sum / sortBy / slice / join / concat / at`、词法箭头函数与纯只读 Array/String 方法白名单；支持 `t` 等物理时间变量声明与 SVG `{{...}}` 内 XML 实体自动解码。 |
+| **图面直驱与多步交互** | `plot-surface` 无法将点击/拖拽坐标写回其他控件；`flashcard` 换卡会遗留翻面态；自绘 SVG 默认易出白底。 | `plot-surface` 支持鼠标拖拽/点击/键盘选点实时回写 `bind / xBind / yBind` 并持久化；`flashcard` 切卡自动归零翻面态；默认暗色 SVG 画布适配、滑块首尾刻度防裁切、40+ 动作按钮图标与语义色支持。 |
+| **卡片内本地工具调用** | 需要确定性计算或数据查询时只能再发一轮对话。 | 支持在卡片动作中声明式调用 `callTool` 与 `openEntityDetail`，内置 `clock_convert`、`unit_convert`、`dataset_query`（带 JSON Schema 校验、权限控制与结果适配），自动回填 `loading / result / error` 并防止过期响应覆盖新结果。 |
+| **校验修复、多供应商与多模态** | 仅支持 OpenAI / DeepSeek；元节点校验失败无自动恢复；无聊天附件上传。 | 55 个组件正式 `schema.json` 校验 + 必需元节点缺失 1 次自动修复；支持 **OpenAI、DeepSeek、Anthropic、Gemini、Ollama** 五家供应商；聊天输入框支持上传图片/文本/CSV 等附件（每轮最多 4 个）并按供应商协议编码；Responses API 按思考深度动态分配 `max_output_tokens`。 |
+| **可嵌入 SDK 与行为评测** | 仅 4 项前端单测与基础后端单测。 | 提供独立运行时嵌入入口（[sdk/README.md](sdk/README.md)），新增纯 DSL v2 内置示例「传感器监控台」，并配套真实运行态行为评分器、Python **68** 项、Node **55** 项、真实 Edge DOM 回归 **4** 项及 GitHub Actions CI。 |
+
+---
 
 ## 在本机运行
 
-需要 Python 3.9 或更新版本。仓库附带前端、字体和示例，首次试用只需三条命令。
+需要 Python 3.9 或更新版本。仓库已附带打包好的前端产物、字体和 13 个内置示例，首次试用只需三条命令：
 
 ```sh
-git clone https://github.com/Jackzhang144/forma-generative-ui.git
+git clone https://github.com/whycantiusemyname/forma-generative-ui.git
 cd forma-generative-ui
 python3 serve.py
 ```
 
-打开 [本机工作台](http://127.0.0.1:8765/)。12 个内置示例可以直接打开。填写和预览学习单支持离线操作，发送后生成下一条回答需要配置 API 密钥。
+打开 [本机工作台](http://127.0.0.1:8765/)（若 8765 端口被占用，可改用 `--port 8766`）。13 个内置示例均可离线打开并持久化状态；发送新问题生成回答需要配置 API 密钥。
 
 | 想看什么 | 动手做一次 |
 | --- | --- |
+| [传感器监控台（DSL v2）](http://127.0.0.1:8765/#example-sensors) | **纯 DSL v2 示例**：拖动告警阈值、筛选告警行、行内改温/增删节点、一键复制巡检摘要，刷新后核对整份结构化状态恢复。 |
 | [观测实验台](http://127.0.0.1:8765/#example-observatory) | 勾选、筛选或删除清单行，横滑浏览天体卡，或在倒计时运行中刷新页面。 |
 | [互动学习单](http://127.0.0.1:8765/#example-study) | 点击“举个例子”直接提问，或填好主题与分钟数，点“发出学习单”发送预览中的两行文字。 |
 | [灰度与半调](http://127.0.0.1:8765/#example-gray) | 拖动灰度滑块，对比连续色块与黑白网点，再刷新观察数值是否保留。 |
@@ -27,20 +45,36 @@ python3 serve.py
 | [组件图鉴](http://127.0.0.1:8765/#example-catalog) | 试用排版、控件、图表和学习组件。 |
 | [网页样式图鉴](http://127.0.0.1:8765/#example-styles) | 切换主题、图表样式、弹层，或选择示例行程。 |
 
-服务仅监听回环地址。聊天与控件值保存在仓库内的 `.data/forma.sqlite3`，该目录由 Git 忽略。更换端口或数据目录可以运行 `python3 serve.py --port 8766 --data-dir .data/experiment`，然后使用新端口打开页面。点击分享会复制指向本机服务的链接。
+服务仅监听回环地址。聊天、附件元数据与控件值保存在仓库内的 `.data/forma.sqlite3`，该目录由 Git 忽略。更换端口或数据目录可运行 `python3 serve.py --port 8766 --data-dir .data/experiment`。
+
+---
 
 ## 配置 API 密钥
 
-内置示例可以离线使用。要生成新回答，先为选定的服务创建 API 密钥，再任选下面一种配置方式。
+内置示例可离线使用。生成新回答需配置至少一家模型服务（默认环境变量优先于 `.env`）：
 
-| 服务 | 密钥变量 | 默认模型 |
-| --- | --- | --- |
-| [OpenAI 密钥管理](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | `gpt-6.2-sol`，账户或兼容服务需有该模型的调用权限 |
-| [DeepSeek 密钥管理](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` | `deepseek-flash`，可用 `DEEPSEEK_MODEL=deepseek-v4-pro` 切换 |
+| 服务（`FORMA_PROVIDER`） | 密钥变量 | 默认模型 | 可选覆盖变量 |
+| --- | --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | `gpt-6.2-sol` | `OPENAI_BASE_URL`、`OPENAI_MODEL` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` | `DEEPSEEK_MODEL`（如 `deepseek-v4-pro`） |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` | `ANTHROPIC_BASE_URL`、`ANTHROPIC_MODEL` |
+| `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` | `GEMINI_BASE_URL`、`GEMINI_MODEL` |
+| `ollama` | `OLLAMA_API_KEY`（本地可留空） | `qwen2.5:14b` | `OLLAMA_BASE_URL`、`OLLAMA_MODEL` |
 
-### 方式一：使用电脑的环境变量
+### 方式一：本地 `.env` 文件（推荐）
 
-在 macOS 或 Linux 的 Bash / Zsh 中，可以用下面的命令输入 DeepSeek 密钥。输入时终端会隐藏字符，按回车确认。
+复制仓库根目录的 [`.env.example`](.env.example) 为 `.env` 并填写对应密钥（`.env` 已被 Git 忽略，密钥仅由 Python 服务端读取）：
+
+```dotenv
+FORMA_PROVIDER=openai
+OPENAI_API_KEY=在这里粘贴你的密钥
+```
+
+保存后启动或重启 `python3 serve.py`。
+
+### 方式二：环境变量
+
+在 macOS / Linux 中：
 
 ```sh
 export FORMA_PROVIDER=deepseek
@@ -49,63 +83,51 @@ export DEEPSEEK_API_KEY
 python3 serve.py
 ```
 
-使用 OpenAI 时，将第一行改为 `export FORMA_PROVIDER=openai`，后面两处变量名改成 `OPENAI_API_KEY`。这些设置对当前终端及其启动的进程有效。在 Windows 上，可搜索“编辑账户的环境变量”，在**用户变量**中新建相应的密钥变量和 `FORMA_PROVIDER`，填好后打开新的终端，进入仓库并运行 `py serve.py`。
+在 Windows PowerShell 中可通过 `$env:FORMA_PROVIDER="openai"`、`$env:OPENAI_API_KEY="..."` 或系统“用户环境变量”设置后运行 `python serve.py`。
 
-### 方式二：使用仓库中的本地配置文件
+**服务选择规则**：显式指定 `FORMA_PROVIDER` 时严格使用该服务；省略时，仅有 DeepSeek 密钥会选 DeepSeek，其余情况默认 OpenAI。
 
-将仓库根目录的 `.env.example` 复制为 `.env`，用文本编辑器打开并填写。macOS / Linux 可运行 `cp .env.example .env`；PowerShell 可运行 `Copy-Item .env.example .env`。如果已有 `.env`，直接编辑现有文件。
+---
 
-```dotenv
-# 使用 DeepSeek
-FORMA_PROVIDER=deepseek
-DEEPSEEK_API_KEY=在这里粘贴你的密钥
-```
+## 联网搜索、多模态附件与卡片工具
 
-使用 OpenAI 时，文件内容改为：
+- **联网搜索**：输入框旁的地球按钮支持“自动判断 / 始终联网 / 关闭联网”。OpenAI 与 DeepSeek 走各自官方 Responses 网页检索工具；若在不支持强制联网的供应商下选择“始终联网”，服务端会在发起上游请求前直接返回明确提示，避免浪费生成。[两端同题实测](docs/web-search.md)
+- **多模态附件**：点击输入框左侧回形针按钮可附加最多 4 个文件（图片、纯文本、CSV/TSV、JSON、Markdown 等），展示服务端解析摘要并在发送时携带 `attachmentIds`；回答内按钮、表单与重试会保留当前草稿与附件。
+- **卡片内工具调用**：服务端暴露 `GET /api/tools` 与 `POST /api/tools/execute`，生成卡片可通过 `callTool` 直接执行内置的 `clock_convert`（时区换算）、`unit_convert`（单位换算）、`dataset_query`（结构化分组聚合）并将结果写回卡片状态。
 
-```dotenv
-FORMA_PROVIDER=openai
-OPENAI_API_KEY=在这里粘贴你的密钥
-```
+---
 
-保存后启动或重启 `python3 serve.py`。服务启动时读取仓库根目录的 `.env`，同名环境变量优先。真实的 `.env` 已被 Git 忽略，密钥仅在 Python 服务端使用。公开的[配置模板](.env.example)中密钥值为空。
+## 推荐试玩的“许愿式” GenUI 提问
 
-**服务选择规则**：显式指定 `FORMA_PROVIDER` 时使用该服务。省略时，只有 DeepSeek 密钥就选 DeepSeek，两种密钥都有则默认 OpenAI。DeepSeek 固定使用官方 Responses 端点；`OPENAI_BASE_URL` 仅用于修改 OpenAI 的 API 根地址，程序会追加 `/responses`。[DeepSeek 官方 Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)
+配置好模型后，可以直接用自然语言测试 DSL v2 的动态状态与跨区联动能力（无需任何组件提示）：
 
-**验证配置**：打开本机工作台，在左下角的工作区菜单查看当前模型。新建对话，输入“画一座灯塔，用滑块调整光束角度”。收到可操作的回答即表明请求已完成；配置错误会显示在该条回答中。
+- `给我做一个能上手调的斜抛打靶小实验，我想自己试不同角度、初速度和风速，顺手把每次试射记下来对比哪次打得最准。`
+- `月底我要组一场 15 人的周末露营，总预算 3000 块，帮我做个能随时增删物资、改数量和单价、自动算人均和超支提醒的筹备板。`
+- `我老搞混贝叶斯公式和假阳性率，别光讲道理，给我做个能自己调患病率和检测准确率、顺便出几道直觉陷阱题考我的互动学习台。`
 
-## 联网搜索
+---
 
-输入框旁的地球按钮有三种模式。默认“自动判断”让模型决定什么时候查资料。“始终联网”要求本轮收到服务商的成功检索记录。“关闭联网”适合只使用题面材料的任务。这个选择会在当前浏览器中保存。
+## 修改项目与运行测试
 
-联网搜索沿用上面配置的 API Key。只配 DeepSeek 时，Flash 使用 DeepSeek 的 `deepseek_web_search`，Pro 使用其 Responses `web_search`。只配 OpenAI 时，GPT-6.2 Sol 使用 OpenAI 的 `web_search`。两种密钥都配置时沿用 `FORMA_PROVIDER` 的选择，默认 OpenAI。自定义 OpenAI 兼容地址需要支持 Responses 的搜索工具才能联网。[OpenAI 网页搜索](https://developers.openai.com/api/docs/guides/tools-web-search) · [DeepSeek 网页工具](https://api-docs.deepseek.com/guides/web_tools/) · [DeepSeek Responses 模型支持](https://api-docs.deepseek.com/guides/responses_api/)
-
-例如，问“联网查 NASA，Artemis II 在太平洋当地几点溅落？换算成北京时间是哪天？”生成时会显示检索进度，可以点正文引用核对原文，也可以展开“网页来源”查看服务商返回的页面。回答和来源会一起保存在本机。[两端同题实测](docs/web-search.md)
-
-## 看懂一条回答
-
-1. 打开内置示例或生成一条回答，从回答下方的“…”打开“检查器”。“描述”页显示组件记录和保存的控件值，“事件”页显示生成和补查组件说明的时间线。
-2. 对照一次真实的概率测验输出。四行 JSON 分别给出开场白、卡片、题目和提示。题目与提示引用同一张卡片作为父节点。选项、正确答案与解析来自模型，按钮和弹层由前端绘制。[查看原始 NDJSON](docs/examples/probability-quiz.ndjson)
-3. 打开 Chrome DevTools 的 Network，在示例中拖动滑块，查看单独的状态保存请求。需要研究生成过程时，先开始记录，再用新对话提问。两条数据链的对照、官网测量和复查步骤见[生成式 UI 技术文档](docs/chatgpt-generative-ui.md)。
-4. 在学习单里输入主题和时长，点发送后，查看聊天里新增的用户气泡。它会保留换行，输入框里原有的草稿也会保留。[官网按钮实测与模型输出示例](docs/chatgpt-generative-ui.md#从回答里的按钮发出下一条消息)
-
-生成时可以先读已经到达的文字，再看到卡片展开、表格逐行出现。技术文档用并排截图对照了官网与 Forma 的同一组灰度控件，并附有流式录屏。[查看样式对照与流式动图](docs/chatgpt-generative-ui.md#组件外观和流式动效实测)
-
-互动数据图支持折线与柱状切换、独立隐藏系列、逐项查询与差值。技术文档给出了真实模型输出的简化示例，以及同一张图在已登录网页端和 Forma 中的尺寸。[图表的生成与渲染](docs/chatgpt-generative-ui.md#可切换系列的数据图表)
-
-## 复刻范围
-
-本机注册了 150 个节点类型。已登录网页端当次加载的渲染器中，有 117 个显示、交互和结构名称能与本地对应。对六组同题进行两端实测后，清单、倒计时和轮播可以实际操作，专用数学教学块、学习卡换题行为和复杂长回复仍有差异。能力清单逐项记录了操作结果和待补行为。[六组实测与缺口清单](docs/generative-ui-capabilities.md) · [分类目录与样式测量](docs/chatgpt-generative-ui.md#网页外观与组件覆盖)
-
-Forma 是独立复现实验。行程使用本地样本，地图为可选点的示意图，部分侧栏入口仅展现外观。新回答的内容和绘图取决于模型当次输出。
-
-## 修改项目
-
-前端源码在 `src/`，组件协议、生成服务与存储在 `server/`。修改前端后执行以下命令，再刷新浏览器。修改 Python 或协议文件后重启服务。
+前端源码在 `src/`，协议、生成服务、工具与存储在 `server/`。修改前端源码后需重新构建产物；修改 Python 后重启服务即可。
 
 ```sh
 npm ci
 npm run build
 ```
 
-[贡献与维护说明](AGENTS.md) · [前端依赖的许可声明](public/assets/THIRD-PARTY.txt) · [网页外壳使用的图标资源出处](https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/icons-d505e2c5d3a73c38.svg)
+运行完整验证套件：
+
+```sh
+python3 -m unittest discover -s tests
+node --test tests/*.test.mjs
+node tests/browser-dom-regression.mjs   # 需本机已安装 Edge/Chrome
+```
+
+---
+
+## 文档与许可
+
+- [DSL v2 架构与协议方案](docs/dsl-v2-plan.md) · [嵌入式运行时 SDK](sdk/README.md)
+- [原版生成式 UI 技术文档](docs/chatgpt-generative-ui.md) · [六组实测与缺口清单](docs/generative-ui-capabilities.md)
+- [维护说明](AGENTS.md) · [MIT 许可](LICENSE) · [前端依赖的许可声明](public/assets/THIRD-PARTY.txt) · [网页外壳图标出处](https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/icons-d505e2c5d3a73c38.svg)
