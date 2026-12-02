@@ -1,6 +1,6 @@
 # Forma (DSL v2) · 对话里的生成式 UI
 
-> 本仓库基于 [Jackzhang144/forma-generative-ui](https://github.com/Jackzhang144/forma-generative-ui)（`8880e5a`）深度升级，在完全向后兼容原版 NDJSON v1 协议和历史会话的前提下，引入了**声明式响应式 DSL v2 运行时**、**图面直驱交互**、**卡片内声明式工具调用**、**多供应商与多模态附件**以及**真实运行态行为评测体系**。
+> 本仓库 fork 自 [Jackzhang144/forma-generative-ui](https://github.com/Jackzhang144/forma-generative-ui)（`8880e5a`），在保持原版 NDJSON v1 协议和历史会话兼容的前提下，添加了**声明式响应式 DSL v2 运行时**、**图面直驱交互**、**卡片内声明式工具调用**、**多供应商与多模态附件**以及**运行态行为评测**。
 
 向模型提一个问题，它可以回一段话，也可以直接生成一个自带状态、派生计算、动态列表、实时图面联动与本地工具回填的微型交互应用。打开回答的检查器，可以从模型交付的组件描述，一直看到 Web Worker 的运行态结果和本地保存的控件值。
 
@@ -10,9 +10,9 @@ GPT-6.2 Sol 写出了这座灯塔、海浪和光束的 SVG 路径。动图录自
 
 ---
 
-## 本分支相比原仓库的核心升级
+## 本 fork 添加的功能
 
-| 方向 | 原仓库边界 | 本仓库（DSL v2）能力 |
+| 方向 | 原仓库边界 | 本 fork 新增能力 |
 | --- | --- | --- |
 | **通用动态组件树** | 仅支持标量控件绑定与写死的纯文本 `EditableList`（最多 64 行），无法按结构化数据动态渲染/删改任意组件树，且难以跨区联动。 | 引入 `protocol(version: 2)`、`state`、`computed`、`each`（稳定 `key`）、`when` 与 `group`，配合原子多步动作（`set / toggle / push / update(byId\|where) / remove(byId\|where) / reset / if / copy / openUrl / send / toast`）与 128 KB 事务性 JSON 状态持久化；单步校验失败整笔回滚。 |
 | **表达式与物理/集合计算** | 仅支持基础算术与三元表达式。 | 受限 AST 求值器新增 `len / filter / count / find / some / every / includes / map / sum / sortBy / slice / join / concat / at`、词法箭头函数与纯只读 Array/String 方法白名单；支持 `t` 等物理时间变量声明与 SVG `{{...}}` 内 XML 实体自动解码。 |
