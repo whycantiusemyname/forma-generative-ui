@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import argparse
+import base64
+import binascii
 import json
 import mimetypes
 import re
@@ -7,7 +9,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from server import generation, store
+from server import attachments, generation, store, tools
 from server.store import valid_activity_state
 from server.config import load_config
 from server.examples import EXAMPLES
@@ -17,6 +19,8 @@ PUBLIC = ROOT / "public"
 ACTIVE = {}
 LOCK = threading.Lock()
 LOCAL = {"localhost", "127.0.0.1", "::1"}
+TOOLS = tools.ToolExecutor()
+ATTACHMENTS = attachments.AttachmentCache()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -97,6 +101,8 @@ class Handler(BaseHTTPRequestHandler):
                     "defaultId": "example-wave",
                 }
             )
+        elif path == "/api/tools":
+            self.reply({"tools": TOOLS.registry.describe_for_model()})
         elif re.fullmatch(r"/api/chats/[\w-]+", path):
             chat_id = path.rsplit("/", 1)[1]
             item = store.chat_detail(chat_id)
@@ -120,9 +126,40 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         try:
-            body = self.payload()
+            body = self.payload(7500000 if path == "/api/attachments" else 64000)
             if path == "/api/generate":
                 self.chat(body)
+            elif path == "/api/tools/execute":
+                name = body.get("tool")
+                args = body.get("args", {})
+                confirmed = body.get("confirmed") is True
+                result = TOOLS.execute(name, args, confirmed=confirmed)
+                code = {
+                    "unknown_tool": 404,
+                    "invalid_arguments": 400,
+                    "invalid_timeout": 400,
+                    "permission_denied": 403,
+                }.get(result.get("error"), 200)
+                self.reply(result, code)
+            elif path == "/api/attachments":
+                raw_b64 = body.get("base64")
+                if not isinstance(raw_b64, str):
+                    raise ValueError("缺少附件内容。")
+                try:
+                    raw = base64.b64decode(raw_b64, validate=True)
+                except (binascii.Error, ValueError):
+                    raise ValueError("附件 base64 编码无效。") from None
+                rec = ATTACHMENTS.put(body.get("name"), body.get("mime"), raw)
+                self.reply(
+                    {
+                        "id": rec.id,
+                        "kind": rec.kind,
+                        "name": rec.name,
+                        "mime": rec.mime,
+                        "size": rec.size,
+                        "summary": rec.summary,
+                    }
+                )
             elif re.fullmatch(r"/api/examples/[a-z]+", path):
                 key = path.rsplit("/", 1)[1]
                 if key not in EXAMPLES:
@@ -179,6 +216,14 @@ class Handler(BaseHTTPRequestHandler):
             or (not retry and not prompt.strip())
         ):
             raise ValueError("请输入 1 至 5000 个字符。")
+        attachment_ids = body.get("attachmentIds") or []
+        if (
+            not isinstance(attachment_ids, list)
+            or len(attachment_ids) > 4
+            or any(not isinstance(aid, str) for aid in attachment_ids)
+        ):
+            raise ValueError("附件参数不正确。")
+        attached = [ATTACHMENTS.get(aid) for aid in attachment_ids]
         with LOCK:
             try:
                 chat, mid, replay = store.start_turn(chat, prompt.strip(), rid, retry)
@@ -222,7 +267,10 @@ class Handler(BaseHTTPRequestHandler):
             if replay:
                 emit("restore", {"chatId": chat})
             else:
-                generation.generate(chat, mid, stop, emit, self.server.api, effort, web_mode)
+                generation.generate(
+                    chat, mid, stop, emit, self.server.api, effort, web_mode,
+                    attachments=attached or None,
+                )
         finally:
             if not replay:
                 with LOCK:

@@ -4,7 +4,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import catalog, store, web_search
+from . import catalog, providers, store, web_search
 from .preview import preview_record
 from .reading import description
 
@@ -184,32 +184,13 @@ def context_for(chat, mid):
     return list(reversed(turns)), prior
 
 
-def upstream(api, prompt, turns, effort, web_mode="auto"):
-    if not api.key:
+def upstream(api, prompt, turns, effort, web_mode="auto", attachments=None):
+    if not api.key and api.provider != "ollama":
         raise RuntimeError(
             f"尚未配置 {api.key_variable}。请在环境变量或仓库的 .env 中设置后重启服务。"
         )
-    # DeepSeek maps medium to high in its Responses API.
-    if api.provider == "deepseek" and effort == "medium":
-        effort = "high"
-    body = {
-        "model": api.model,
-        "store": False,
-        "stream": True,
-        "instructions": prompt + "\n" + web_search.guidance(web_mode),
-        "input": turns,
-        "reasoning": {"effort": effort},
-        "max_output_tokens": 9000,
-        **web_search.request_options(api, web_mode),
-    }
-    request = urllib.request.Request(
-        api.endpoint,
-        data=store.encode(body).encode(),
-        headers={
-            "Authorization": "Bearer " + api.key,
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-        },
+    request = providers.build_request(
+        api, prompt, turns, effort, web_mode, attachments=attachments
     )
     try:
         return urllib.request.urlopen(request, timeout=100)
@@ -224,13 +205,19 @@ def upstream(api, prompt, turns, effort, web_mode="auto"):
         raise RuntimeError(f"连接 {api.name} 失败，请检查本机网络或代理。") from exc
 
 
-def model_records(chat, mid, cancel, api, effort="low", web_mode="auto"):
+def model_records(chat, mid, cancel, api, effort="low", web_mode="auto", attachments=None):
     turns, prior = context_for(chat, mid)
     names = catalog.initial_names(turns[-1]["content"], prior)
-    return (yield from _model_turn(turns, names, cancel, api, effort, web_mode))
+    return (
+        yield from _model_turn(
+            turns, names, cancel, api, effort, web_mode, attachments=attachments
+        )
+    )
 
 
-def _model_turn(turns, names, cancel, api, effort, web_mode, repair=False):
+def _model_turn(
+    turns, names, cancel, api, effort, web_mode, repair=False, attachments=None
+):
     max_attempts = 1 if repair else 3
     for attempt in range(max_attempts):
         if cancel.is_set():
@@ -244,71 +231,120 @@ def _model_turn(turns, names, cancel, api, effort, web_mode, repair=False):
         previous_preview = None
         evidence = web_search.SearchEvidence()
         held = []
-        with upstream(
+        provider = getattr(api, "provider", "openai")
+        responses_api = provider in ("openai", "deepseek")
+        req_args = (
             api,
             catalog.instructions(names, final=attempt + 1 == max_attempts),
             turns,
             effort,
             web_mode,
-        ) as stream:
-            event_name = ""
-            for line in stream:
-                if cancel.is_set():
-                    return
-                if not line.strip():
-                    event_name = ""
-                if line.startswith(b"event:"):
-                    event_name = line[6:].strip().decode()
-                if not line.startswith(b"data:"):
-                    continue
-                data = line[5:].strip()
-                if not data or data == b"[DONE]":
-                    continue
-                packet = json.loads(data)
-                kind = packet.get("type") or event_name
-                if web_mode != "off" and evidence.observe(kind, packet):
-                    yield "web_search", None
-                if held and evidence.completed:
-                    for record in held:
-                        yield "item", record
-                    held.clear()
-                if kind in ("response.output_text.delta", "response.refusal.delta"):
-                    delta = packet.get("delta", "")
-                    raw += delta
-                    if len(raw) > 180000:
-                        raise RuntimeError("本次回答超出了页面的长度上限。")
-                    for record in parser.feed(delta):
-                        previous_preview = None
-                        if record.get("type") == "lookup":
-                            if not emitted and requested is None:
-                                requested = record.get("names") or []
-                        elif requested is None:
-                            emitted = True
-                            if web_mode == "on" and not evidence.completed:
-                                held.append(record)
-                            else:
+        )
+        stream_ctx = (
+            upstream(*req_args, attachments=attachments)
+            if attachments
+            else upstream(*req_args)
+        )
+        with stream_ctx as stream:
+            if responses_api:
+                event_name = ""
+                for line in stream:
+                    if cancel.is_set():
+                        return
+                    if not line.strip():
+                        event_name = ""
+                    if line.startswith(b"event:"):
+                        event_name = line[6:].strip().decode()
+                    if not line.startswith(b"data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == b"[DONE]":
+                        continue
+                    packet = json.loads(data)
+                    kind = packet.get("type") or event_name
+                    if web_mode != "off" and evidence.observe(kind, packet):
+                        yield "web_search", None
+                    if held and evidence.completed:
+                        for record in held:
+                            yield "item", record
+                        held.clear()
+                    if kind in ("response.output_text.delta", "response.refusal.delta"):
+                        delta = packet.get("delta", "")
+                        raw += delta
+                        if len(raw) > 180000:
+                            raise RuntimeError("本次回答超出了页面的长度上限。")
+                        for record in parser.feed(delta):
+                            previous_preview = None
+                            if record.get("type") == "lookup":
+                                if not emitted and requested is None:
+                                    requested = record.get("names") or []
+                            elif requested is None:
+                                emitted = True
+                                if web_mode == "on" and not evidence.completed:
+                                    held.append(record)
+                                else:
+                                    yield "item", record
+                        now = time.monotonic()
+                        allow_preview = web_mode != "on" or evidence.completed
+                        if (
+                            allow_preview
+                            and requested is None
+                            and parser.buffer
+                            and now >= next_preview
+                        ):
+                            next_preview = now + 0.035
+                            preview = preview_record(parser.buffer)
+                            if preview is not None and preview != previous_preview:
+                                previous_preview = preview
+                                yield "preview", preview
+                    elif kind == "response.completed":
+                        completed = True
+                        usage = (packet.get("response") or {}).get("usage") or {}
+                        if isinstance(usage.get("input_tokens"), int):
+                            yield "usage", usage["input_tokens"]
+                        break
+                    elif kind in ("error", "response.failed", "response.incomplete"):
+                        raise RuntimeError("模型未完成这一轮生成。已收到的组件可以重试。")
+            else:
+                def raw_packets():
+                    ev_name = ""
+                    for line in stream:
+                        if cancel.is_set():
+                            return
+                        if not line.strip():
+                            ev_name = ""
+                        if line.startswith(b"event:"):
+                            ev_name = line[6:].strip().decode()
+                        if not line.startswith(b"data:"):
+                            continue
+                        data = line[5:].strip()
+                        if not data:
+                            continue
+                        yield ev_name, "[DONE]" if data == b"[DONE]" else json.loads(data)
+
+                for ev in providers.normalize_stream(provider, raw_packets()):
+                    if cancel.is_set():
+                        return
+                    if ev["type"] == "delta":
+                        delta = ev["text"]
+                        raw += delta
+                        if len(raw) > 180000:
+                            raise RuntimeError("本次回答超出了页面的长度上限。")
+                        for record in parser.feed(delta):
+                            previous_preview = None
+                            if record.get("type") == "lookup":
+                                if not emitted and requested is None:
+                                    requested = record.get("names") or []
+                            elif requested is None:
+                                emitted = True
                                 yield "item", record
-                    now = time.monotonic()
-                    allow_preview = web_mode != "on" or evidence.completed
-                    if (
-                        allow_preview
-                        and requested is None
-                        and parser.buffer
-                        and now >= next_preview
-                    ):
-                        next_preview = now + 0.035
-                        preview = preview_record(parser.buffer)
-                        if preview is not None and preview != previous_preview:
-                            previous_preview = preview
-                            yield "preview", preview
-                elif kind == "response.completed":
-                    completed = True
-                    usage = (packet.get("response") or {}).get("usage") or {}
-                    if isinstance(usage.get("input_tokens"), int):
-                        yield "usage", usage["input_tokens"]
-                    break
-                elif kind in ("error", "response.failed", "response.incomplete"):
-                    raise RuntimeError("模型未完成这一轮生成。已收到的组件可以重试。")
+                    elif ev["type"] == "completed":
+                        completed = True
+                        if isinstance(ev.get("input_tokens"), int):
+                            yield "usage", ev["input_tokens"]
+                        break
+                    elif ev["type"] == "error":
+                        raise RuntimeError("模型未完成这一轮生成。已收到的组件可以重试。")
         if not completed:
             return
         if evidence.calls or evidence.sources:
@@ -599,7 +635,9 @@ def build_repair_feedback(diagnostics):
     )
 
 
-def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
+def generate(
+    chat, mid, cancel, emit, api, effort="low", web_mode="auto", attachments=None
+):
     started = time.monotonic()
     intro, nodes, events = "", [], []
     parents = {"root": 0}
@@ -718,7 +756,13 @@ def generate(chat, mid, cancel, emit, api, effort="low", web_mode="auto"):
 
     def rounds():
         nonlocal finished, ignored, intro, repaired
-        retry = yield from model_records(chat, mid, cancel, api, effort, web_mode)
+        retry = yield from (
+            model_records(
+                chat, mid, cancel, api, effort, web_mode, attachments=attachments
+            )
+            if attachments
+            else model_records(chat, mid, cancel, api, effort, web_mode)
+        )
         diagnostics = [event for event in events if event["kind"] == "diagnostic"]
         if (
             finished
