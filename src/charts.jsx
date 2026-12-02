@@ -342,7 +342,11 @@ export function Vector({ p }) {
   return (
     <figure
       className="vector-panel"
-      style={{ background: toneColor(p.background, "#f6f5fa") }}
+      style={{
+        background: p.background
+          ? toneColor(p.background, "var(--ref-raised)")
+          : "var(--ref-raised)",
+      }}
     >
       <svg
         viewBox={

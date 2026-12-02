@@ -37,14 +37,15 @@ def build_request(api, prompt, turns, effort, web_mode="auto", attachments=None)
     if parts and attach_index < 0:
         messages.append({"role": "user", "parts" if provider == "gemini" else "content": parts})
     if responses:
+        output_budget = {"low": 12000, "medium": 20000, "high": 32000}.get(effort, 16000)
         body = {"model": api.model, "store": False, "stream": True, "input": messages,
                 "instructions": prompt + "\n" + web_search.guidance(web_mode),
                 "reasoning": {"effort": "high" if provider == "deepseek" and effort == "medium" else effort},
-                "max_output_tokens": 9000, **web_search.request_options(api, web_mode)}
+                "max_output_tokens": output_budget, **web_search.request_options(api, web_mode)}
     elif provider == "anthropic":
         headers.update({"x-api-key": api.key, "anthropic-version": "2023-06-01"})
         body = {"model": api.model, "system": prompt, "messages": messages,
-                "max_tokens": 9000, "stream": True}
+                "max_tokens": 16000, "stream": True}
     elif provider == "gemini":
         headers["x-goog-api-key"] = api.key
         body = {"systemInstruction": {"parts": [{"text": prompt}]}, "contents": messages}

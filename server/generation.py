@@ -308,6 +308,13 @@ def _model_turn(
                             yield "usage", usage["input_tokens"]
                         break
                     elif kind in ("error", "response.failed", "response.incomplete"):
+                        reason = (
+                            (packet.get("response") or {}).get("incomplete_details") or {}
+                        ).get("reason")
+                        if kind == "response.incomplete" and reason == "max_output_tokens":
+                            raise RuntimeError(
+                                "模型思考与输出超出了长度上限，这一轮提前截断。可重试或调低思考深度。"
+                            )
                         raise RuntimeError("模型未完成这一轮生成。已收到的组件可以重试。")
             else:
                 def raw_packets():

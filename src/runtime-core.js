@@ -429,7 +429,28 @@ export function evaluateTree({
         }
         continue;
       }
-      const { on, when, ...render } = n.props || {};
+      const { on, when, ...rawRender } = n.props || {};
+      const render =
+        n.type === "svg" || canonical(n.type) === "vector"
+          ? Object.fromEntries(
+              Object.entries(rawRender).map(([k, v]) => [
+                k,
+                typeof v === "string" &&
+                (k === "markup" || k === "svg" || k === "code" || k === "children")
+                  ? v.replace(/\{\{([^{}]+)\}\}/g, (_, expr) =>
+                      "{{" +
+                      expr
+                        .replace(/&lt;/g, "<")
+                        .replace(/&gt;/g, ">")
+                        .replace(/&amp;/g, "&")
+                        .replace(/&apos;/g, "'")
+                        .replace(/&quot;/g, '"') +
+                      "}}",
+                    )
+                  : v,
+              ]),
+            )
+          : rawRender;
       let props = resolveTemplate(render, scope, ctx);
       const id = encodeInstanceId(n.id, chain);
       if (n.type === "plot")

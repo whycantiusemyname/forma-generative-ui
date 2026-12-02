@@ -52,6 +52,14 @@ export function svgPicture(source, props = {}) {
   }
   // Model-authored snippets often omit xmlns, which standalone image/svg+xml requires.
   let markup = new XMLSerializer().serializeToString(root);
+  if (
+    props.theme !== "light" &&
+    !root.hasAttribute("color") &&
+    /\bcurrentColor\b/i.test(markup)
+  ) {
+    root.setAttribute("color", "#ededed");
+    markup = new XMLSerializer().serializeToString(root);
+  }
   if (!root.namespaceURI && !root.hasAttribute("xmlns"))
     markup = markup.replace(/^<svg\b/, '<svg xmlns="' + svgNamespace + '"');
   return {

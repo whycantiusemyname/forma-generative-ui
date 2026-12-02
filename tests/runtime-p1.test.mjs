@@ -110,3 +110,21 @@ test("pure read-only array and string methods work while mutating and object met
     assert.throws(() => run(blocked, env), `Expected blocked method to throw: ${blocked}`);
   }
 });
+test("svg markup decodes XML comparison entities inside {{...}} without warnings", () => {
+  const nodes = [
+    { type: "protocol", id: "p", props: { version: 2 } },
+    { type: "state", id: "s", props: { values: { wind: -3 } } },
+    {
+      type: "svg",
+      id: "art",
+      props: {
+        label: "风向",
+        markup:
+          "<svg viewBox='0 0 100 40'><text>{{wind &gt; 0 ? '→' : wind &lt; 0 &amp;&amp; wind &gt;= -10 ? '←' : '·'}}</text></svg>",
+      },
+    },
+  ];
+  const view = evaluateTree({ nodes, state: { wind: -3 } });
+  assert.deepEqual(view.warnings, []);
+  assert.equal(view.roots[0].props.markup, "<svg viewBox='0 0 100 40'><text>←</text></svg>");
+});

@@ -816,24 +816,32 @@ function PartView({ n, ctx, controlled }) {
             step={p.step ?? 1}
             onChange={(e) => change(Number(e.target.value))}
           />
-          {Array.isArray(p.marks) && (
+          {((Array.isArray(p.marks) && p.marks.length > 0) || p.marks === true) && (
             <span className="ref-range-marks">
-              {p.marks.slice(0, 18).map((m, i) => (
-                <small
-                  key={i}
-                  style={{
-                    left:
-                      limit(
-                        ((Number(m?.value ?? m) - min) / (max - min || 1)) *
-                          100,
-                        0,
-                        100,
-                      ) + "%",
-                  }}
-                >
-                  {str(m?.label ?? m)}
-                </small>
-              ))}
+              {(Array.isArray(p.marks)
+                ? p.marks
+                : [
+                    { value: min, label: p.unit ? `${min} ${str(p.unit)}` : String(min) },
+                    { value: max, label: p.unit ? `${max} ${str(p.unit)}` : String(max) },
+                  ]
+              )
+                .slice(0, 18)
+                .map((m, i) => {
+                  const pct = limit(
+                    ((Number(m?.value ?? m) - min) / (max - min || 1)) * 100,
+                    0,
+                    100,
+                  );
+                  return (
+                    <small
+                      key={i}
+                      data-edge={pct <= 2 ? "start" : pct >= 98 ? "end" : undefined}
+                      style={{ left: pct + "%" }}
+                    >
+                      {str(m?.label ?? m)}
+                    </small>
+                  );
+                })}
             </span>
           )}
         </label>
