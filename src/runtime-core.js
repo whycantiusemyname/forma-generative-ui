@@ -1,6 +1,7 @@
 import { chartDefaults } from "./chart-bindings.js";
 import { canonical } from "./variants.js";
 import {
+  arrowScope,
   parse,
   evaluate,
   resolveTemplate,
@@ -77,6 +78,11 @@ function defaultsFor(nodes, declared, version = 1) {
         p.returnBind || "returnDate",
       ])
         if (!reserved.has(name)) defaults[name] ??= "";
+    }
+    if (kind === "plot-surface") {
+      for (const axis of [p.xBind, p.yBind])
+        if (validName(axis) && !Object.hasOwn(defaults, axis)) defaults[axis] = 50;
+      if (validName(p.bind) && !Object.hasOwn(defaults, p.bind)) defaults[p.bind] = { x: 50, y: 50 };
     }
     if (!key || reserved.has(key)) continue;
     if (Object.hasOwn(declared, key)) {
@@ -274,6 +280,9 @@ export function compileIR(nodes = []) {
     ir.templateById.set(n.id, n);
     if (!ir.childrenByParent.has(parent)) ir.childrenByParent.set(parent, []);
     ir.childrenByParent.get(parent).push(n);
+    if (canonical(n.type) === "plot-surface")
+      for (const axis of [p.xBind, p.yBind])
+        if (validName(axis)) ir.writableKeys.add(axis);
     if (validName(p.bind)) ir.writableKeys.add(p.bind);
   }
   for (const d of pending) {
@@ -350,6 +359,7 @@ function interactive(ir, n) {
     p.on ||
     p.bind ||
     p.action ||
+    (type === "plot-surface" && (p.xBind || p.yBind)) ||
     initialValues.has(type) ||
     optionInputs.has(type) ||
     [
@@ -791,6 +801,26 @@ export function executeAction({
               write(key, read(a.prepend) ? [item, ...rows] : [...rows, item]);
               break;
             }
+            if (!Object.hasOwn(a, "byId")) {
+              if (typeof a.where !== "string") throw Error("动作需要 byId 或 where");
+              const arrow = parse(a.where);
+              if (arrow.type !== "ArrowFunctionExpression") throw Error("where 需要箭头函数");
+              const eventCtx = { budget, phase: "event" };
+              const result = [];
+              for (const [i, row] of rows.entries()) {
+                const local = arrowScope(arrow, scope, row, i);
+                if (!evaluate(arrow.body, local, eventCtx)) result.push(row);
+                else if (a.op === "update") {
+                  const fields = resolveTemplate(a.patch, local, eventCtx);
+                  assertProtocolJson(fields);
+                  if (!fields || typeof fields !== "object" || Array.isArray(fields))
+                    throw Error("更新字段需要对象");
+                  result.push({ ...row, ...fields });
+                }
+              }
+              write(key, result);
+              break;
+            }
             const id = read(a.byId);
             const matches = rows.filter((r) => r?.id === id);
             if (id == null || matches.length !== 1)
@@ -847,6 +877,14 @@ export function executeAction({
             throw Error("未知动作 " + a.op);
         }
       }
+    }
+    if (canonical(target.type) === "plot-surface" && event === "change") {
+      if (![value?.x, value?.y].every(v => Number.isFinite(v) && v >= 0 && v <= 100))
+        throw Error("选点坐标需要 0 到 100 的百分比");
+      const p = target.props;
+      if (p.bind) write(p.bind, value);
+      if (p.xBind) write(p.xBind, value.x);
+      if (p.yBind) write(p.yBind, value.y);
     }
     run(events[event]);
     for (const v of Object.values(patch)) assertProtocolJson(v);

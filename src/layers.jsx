@@ -264,6 +264,67 @@ export function Deck({ n, renderChild, value, change }) {
     </section>
   );
 }
+function PlotSurface({ p, value, change, ctx, children }) {
+  const [last, setLast] = useState(null);
+  const enabled = !!(p.on?.change || p.bind || p.xBind || p.yBind) && !p.disabled;
+  const bound = p.bind ? ctx.values[p.bind] : undefined;
+  const x = value?.x ?? (p.xBind && ctx.values[p.xBind]) ?? bound?.x ?? last?.x ?? 50;
+  const y = value?.y ?? (p.yBind && ctx.values[p.yBind]) ?? bound?.y ?? last?.y ?? 50;
+  const valid = Number.isFinite(x) && Number.isFinite(y);
+  const pct = n => Number(Math.min(100, Math.max(0, n)).toFixed(1));
+  function select(x, y) {
+    const point = { x: pct(x), y: pct(y) };
+    if (p.on?.change) {
+      if (change(point) === false) return;
+    } else {
+      const patch = {};
+      if (p.bind) patch[p.bind] = point;
+      if (p.xBind) patch[p.xBind] = point.x;
+      if (p.yBind) patch[p.yBind] = point.y;
+      ctx.change(patch);
+    }
+    setLast(point);
+  }
+  function pointer(e) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width && rect.height)
+      select(100 * (e.clientX - rect.left) / rect.width, 100 * (e.clientY - rect.top) / rect.height);
+  }
+  return (
+    <figure className="ref-plot-surface">
+      <figcaption>{p.title}</figcaption>
+      <div tabIndex={0} aria-label={p.title || "绘图区"}
+        role={enabled ? "slider" : undefined}
+        aria-valuenow={enabled && valid ? x : undefined}
+        aria-valuetext={enabled && valid ? `横坐标 ${x}%，纵坐标 ${y}%` : undefined}
+        style={enabled ? { minHeight: 80, touchAction: "none", cursor: "crosshair" } : undefined}
+        onPointerDown={e => {
+          if (!enabled || e.button !== 0 || !e.isPrimary) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          pointer(e);
+        }}
+        onPointerMove={e => {
+          if (enabled && (e.buttons & 1) && e.currentTarget.hasPointerCapture(e.pointerId)) pointer(e);
+        }}
+        onKeyDown={e => {
+          if (!enabled || e.target !== e.currentTarget) return;
+          const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+          if (!Array.isArray(delta)) return;
+          e.preventDefault();
+          const step = e.shiftKey ? 10 : 2;
+          select((valid ? x : 50) + delta[0] * step, (valid ? y : 50) + delta[1] * step);
+        }}>
+        {children}
+        {enabled && valid && <span aria-hidden="true" style={{
+          position: "absolute", left: pct(x) + "%", top: pct(y) + "%",
+          transform: "translate(-50%, -50%)", pointerEvents: "none",
+          color: "#222", background: "white", borderRadius: "50%", lineHeight: 1,
+        }}>⊕</span>}
+      </div>
+    </figure>
+  );
+}
+
 function hasSubmitButton(node) {
   return node.children.some(
     (child) =>
@@ -423,14 +484,7 @@ export function FragmentView({ n, kids, value, change, renderChild, ctx }) {
         <Deck n={n} renderChild={renderChild} value={value} change={change} />
       );
     case "plot-surface":
-      return (
-        <figure className="ref-plot-surface">
-          <figcaption>{p.title}</figcaption>
-          <div tabIndex={0} aria-label={p.title || "绘图区"}>
-            {kids}
-          </div>
-        </figure>
-      );
+      return <PlotSurface p={p} value={value} change={change} ctx={ctx}>{kids}</PlotSurface>;
     case "plot-overlay":
     case "plot-tooltip":
       return (
