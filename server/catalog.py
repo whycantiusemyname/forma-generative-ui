@@ -3,8 +3,8 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).parent
-BASE = json.loads((HERE / "components.json").read_text())
-REFERENCE = json.loads((HERE / "reference.json").read_text())
+BASE = json.loads((HERE / "components.json").read_text(encoding="utf-8"))
+REFERENCE = json.loads((HERE / "reference.json").read_text(encoding="utf-8"))
 GROUPS = {
     "layout": "card section grid row stack tabs tab details carousel slide divider spacer".split(),
     "type": "heading text markdown caption badge callout quote list steps table stat progress code math timeline icon link".split(),
@@ -29,8 +29,34 @@ COMPONENTS = dict(BASE)
 for family, entries in REFERENCE.items():
     COMPONENTS.update(entries)
     GROUPS[family].extend(entries)
-PROTOCOL = (HERE / "protocol.txt").read_text().strip()
+FOCUSED = json.loads((HERE / "schema.json").read_text(encoding="utf-8"))
+SCHEMA = {name: {"legacy": True} for name in COMPONENTS}
+SCHEMA.update(FOCUSED)
+GROUPS["dynamic"] = ["protocol", "state", "computed", "group", "each"]
+DYNAMIC = """Start with root protocol(version:2), state(values object or name/initial),
+then computed(items:[{name,expr}] in dependency order). Put declarations before visual nodes.
+Use top-level when for visibility, group for transparent children, each(in,as,key,index?,source?)
+with a stable business ID. Example props: {"in":"{{sensors}}","as":"sensor","key":"{{sensor.id}}","source":"sensors"}.
+Use on.change/click/submit with an action or ordered actions, e.g. {"on":{"change":{"op":"set","target":"threshold","value":"{{$value}}"}}}.
+Use len, filter, count, find, some, every and includes; filter(sensors, s => s.value > threshold) returns a list. uid() is event-only.
+Actions: set(target,value), toggle(target), reset(targets?), push(target,item), remove(target,byId),
+update(target,byId,patch), if(test,then,else?), copy(text), openUrl(url), send(message), toast(text)."""
+
+
+def signature(name, schema):
+    fields = []
+    for key, spec in schema["props"].items():
+        value = "|".join(map(str, spec.get("enum", []))) or spec["type"]
+        if "min" in spec:
+            value += f"[{spec['min']}..{spec['max']}]"
+        fields.append(key + ("" if spec["required"] else "?") + ":" + value)
+    return ", ".join(fields) + " " + schema.get("description", "")
+
+
+COMPONENTS.update({name: signature(name, schema) for name, schema in FOCUSED.items()})
+PROTOCOL = (HERE / "protocol.txt").read_text(encoding="utf-8").strip()
 ROUTES = [
+    (r"动态列表|筛选|监控|增删|表单|联动|crud|dynamic list|filter|monitor|form", "dynamic"),
     (r"\bsvg\b|矢量|插画|插图|示意图|画一|画个|画张|手绘|绘制|贺卡|生日礼物|illustration|vector drawing", "svg vector"),
     (r"测验|出.{0,3}题|选择题|quiz|trivia|flash.?card|记忆卡|抽认卡", "quiz flashcard"),
     (r"颜色|配色|混色|灰度|rgb|colou?r|色块", "swatch color slider stat"),
@@ -107,10 +133,15 @@ def expand(requested):
 
 
 def instructions(names, final=False):
+    selected = sorted(CORE)
+    for name in names:
+        selected.extend(GROUPS["dynamic"] if name == "dynamic" else [name])
     docs = "\n".join(
         f"{name}: {COMPONENTS[name]}"
-        for name in dict.fromkeys(names)
+        for name in dict.fromkeys(selected)
         if name in COMPONENTS
     )
+    if "dynamic" in names or any(n in GROUPS["dynamic"] for n in names):
+        docs += "\n" + DYNAMIC
     end = "\nUse the supplied schemas now; emit the answer directly." if final else ""
     return PROTOCOL + ("\nSelected component schemas:\n" + docs if docs else "") + end

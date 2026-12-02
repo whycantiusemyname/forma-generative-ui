@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 import argparse
 import json
-import math
 import mimetypes
 import re
 import threading
@@ -9,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from server import generation, store
+from server.store import valid_activity_state
 from server.config import load_config
 from server.examples import EXAMPLES
 
@@ -17,38 +17,6 @@ PUBLIC = ROOT / "public"
 ACTIVE = {}
 LOCK = threading.Lock()
 LOCAL = {"localhost", "127.0.0.1", "::1"}
-
-
-def valid_activity_state(value):
-    if not isinstance(value, dict):
-        return False
-    if value.keys() in ({"remainingMs"}, {"deadlineMs"}):
-        number = next(iter(value.values()))
-        maximum = 86400000 if "remainingMs" in value else 8640000000000000
-        return type(number) is int and 0 <= number <= maximum
-    if value.keys() != {"rows", "filter"} or value["filter"] not in (
-        "all", "open", "done",
-    ):
-        return False
-    rows = value["rows"]
-    if not isinstance(rows, list) or len(rows) > 64:
-        return False
-    seen = set()
-    for row in rows:
-        if not isinstance(row, dict) or row.keys() != {"id", "text", "done"}:
-            return False
-        ident, text = row["id"], row["text"]
-        if (
-            not isinstance(ident, str)
-            or not re.fullmatch(r"[\w-]{1,64}", ident)
-            or ident in seen
-            or not isinstance(text, str)
-            or not 1 <= len(text) <= 160
-            or type(row["done"]) is not bool
-        ):
-            return False
-        seen.add(ident)
-    return True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -89,9 +57,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"error": "请从本机工作台访问。"}, 403)
         return ok
 
-    def payload(self):
+    def payload(self, max_bytes=64000):
         length = int(self.headers.get("Content-Length", "0"))
-        if length < 0 or length > 64000:
+        if length < 0 or length > max_bytes:
             raise ValueError("请求内容过长。")
         obj = json.loads(self.rfile.read(length) or b"{}")
         if not isinstance(obj, dict):
@@ -181,37 +149,9 @@ class Handler(BaseHTTPRequestHandler):
         if not re.fullmatch(r"/api/messages/[\w-]+/state", path):
             return self.reply({"error": "未找到接口。"}, 404)
         try:
-            changes = self.payload().get("changes")
-            if not isinstance(changes, dict) or len(changes) > 160:
-                raise ValueError("状态格式不正确。")
-            for key, v in changes.items():
-                if (
-                    not isinstance(key, str)
-                    or not generation.KEY.fullmatch(key)
-                    or key
-                    in (
-                        "__proto__",
-                        "constructor",
-                        "prototype",
-                    )
-                ):
-                    raise ValueError("状态名不正确。")
-                if (
-                    isinstance(v, list)
-                    and len(v) <= 32
-                    and all(isinstance(x, str) and len(x) <= 80 for x in v)
-                ):
-                    continue
-                if valid_activity_state(v):
-                    continue
-                if (
-                    not isinstance(v, (int, float, str, bool))
-                    or (isinstance(v, str) and len(v) > 3000)
-                    or (isinstance(v, (float, int)) and not math.isfinite(v))
-                ):
-                    raise ValueError("状态值不正确。")
+            changes = self.payload(128000).get("changes")
             self.reply({"state": store.change_state(path.split("/")[3], changes)})
-        except (ValueError, TypeError, OverflowError) as exc:
+        except (ValueError, TypeError, OverflowError, RecursionError) as exc:
             self.reply({"error": str(exc)[:180]}, 400)
         except KeyError:
             self.reply({"error": "找不到回答。"}, 404)

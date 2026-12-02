@@ -12,6 +12,9 @@ def preview_record(buffer):
     if not buffer.startswith("{") or len(buffer) > 24000:
         return None
 
+    if re.search(r'"(?:when|on)"|"type"\s*:\s*"(?:state|protocol|computed|each|group)"', buffer):
+        return None
+
     # Reconstruct only an open display string. Let JSON validate the field path,
     # escapes and keys. A delta may end halfway through a Unicode escape.
     match = TEXT_FIELD.search(buffer)
