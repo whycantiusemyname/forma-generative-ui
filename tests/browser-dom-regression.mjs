@@ -1,30 +1,29 @@
 /**
- * Real headless Microsoft Edge (CDP) DOM regression for DSL v2 P0:
+ * Real headless Microsoft Edge (CDP) DOM regression for DSL v2:
  *   - M3: Card toolbar reset on #example-sensors sends only declared writable keys (HTTP 200),
  *         persists across page reload, and leaves subsequent form submission unblocked.
  *   - M4: v2 <form> with on.submit re-validates submitter business disabled condition against
  *         latest synchronous state even when Enter/submit fires before Worker updates DOM.
+ *   - Controlled text input during IME composition and native Enter submission.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 const EDGE_CANDIDATES = [
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
 ];
 const BROWSER = EDGE_CANDIDATES.find((p) => existsSync(p));
 if (!BROWSER) {
-  console.error("No Chromium/Edge browser found for real DOM regression.");
+  console.error("No Microsoft Edge browser found for real DOM regression.");
   process.exit(2);
 }
 
 const PORT = 8776;
-const CDP_PORT = 9333;
 const BASE = `http://127.0.0.1:${PORT}`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -145,22 +144,26 @@ try {
       "--disable-gpu",
       "--no-first-run",
       "--no-default-browser-check",
-      `--remote-debugging-port=${CDP_PORT}`,
+      "--remote-debugging-port=0",
       `--user-data-dir=${profileDir}`,
       `${BASE}/#example-sensors`,
     ],
     { stdio: "pipe" },
   );
 
-  const targetsRes = await waitForHttp(`http://127.0.0.1:${CDP_PORT}/json/list`);
-  let pages = await targetsRes.json();
-  let target = pages.find((p) => p.type === "page");
-  while (!target) {
-    await sleep(150);
-    pages = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
-    target = pages.find((p) => p.type === "page");
+  let target;
+  const deadline = Date.now() + 15000;
+  while (!target && Date.now() < deadline) {
+    const portInfo = await readFile(path.join(profileDir, "DevToolsActivePort"), "utf8")
+      .catch(() => "");
+    const port = Number(portInfo.split("\n")[0]);
+    if (port) {
+      const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      target = pages.find(p => p.type === "page" && p.url.startsWith(BASE));
+    }
+    if (!target) await sleep(100);
   }
-
+  assert.ok(target, "Edge did not open the sensor example");
   cdp = new CDP(target.webSocketDebuggerUrl);
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
@@ -236,10 +239,14 @@ try {
   );
 
   // Spy on /api/generate calls
-  await cdp.eval(`(() => {
+  const installSpy = () => cdp.eval(`(() => {
+    window.__stateRequests = [];
     window.__generates = [];
     const orig = window.fetch.bind(window);
     window.fetch = async (url, opts) => {
+      if (opts?.method === 'PATCH' && String(url).includes('/state')) {
+        window.__stateRequests.push(JSON.parse(opts.body).changes);
+      }
       if (String(url).includes('/api/generate')) {
         window.__generates.push(JSON.parse(opts.body));
         return new Response(JSON.stringify({ error: 'intercepted-for-test' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
@@ -247,6 +254,8 @@ try {
       return orig(url, opts);
     };
   })()`);
+
+  await installSpy();
 
   // Synchronously type non-empty "abc" (passes HTML required, violates len(trim(note)) < 5)
   // AND immediately call form.requestSubmit(submitButton) in the SAME tick before Worker updates DOM!
@@ -285,6 +294,56 @@ try {
   const sentPrompt = await cdp.eval(`window.__generates[0].prompt`);
   assert.equal(sentPrompt, "提交：abcdefg");
   console.log("PASS M4 real Edge DOM: racing v2 on.submit blocked when business rule fails, succeeds when valid");
+  // Start a fresh document after the intercepted requestSubmit turn.
+  await cdp.send("Page.navigate", { url: BASE + "/?physical=1#chat-m4" });
+  const input = `document.querySelector('[data-node="f1_in"] input')`;
+  const button = `document.querySelector('[data-node="f1_btn"] button')`;
+  await cdp.waitFor(input);
+  await installSpy();
+  async function selectInput() {
+    await cdp.eval(`${input}.focus(); ${input}.select()`);
+  }
+  async function enter() {
+    for (const type of ["rawKeyDown", "char", "keyUp"]) {
+      await cdp.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter",
+        windowsVirtualKeyCode: 13, ...(type === "char" ? { text: "\r" } : {}) });
+    }
+  }
+
+  await selectInput();
+  await cdp.eval(`window.__composition = [];
+    for (const type of ["compositionstart", "compositionend"]) {
+      ${input}.addEventListener(type, () => window.__composition.push(type));
+    }`);
+  for (const text of ["chuan", "chuanganqi"]) {
+    await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    await sleep(400); // Longer than the state PATCH debounce.
+    assert.equal(await cdp.eval(`${input}.value`), text);
+    assert.deepEqual(await cdp.eval("window.__stateRequests"), []);
+  }
+  await cdp.send("Input.insertText", { text: "传感器备注" });
+  await cdp.waitFor("window.__stateRequests.length >= 1");
+  await sleep(400);
+  assert.deepEqual(await cdp.eval("window.__composition"), ["compositionstart", "compositionend"]);
+  assert.deepEqual(await cdp.eval("window.__stateRequests"), [{ note: "传感器备注" }]);
+  assert.equal(await cdp.eval(`${input}.value`), "传感器备注");
+  console.log("PASS Edge IME: composition retained pinyin and issued one final Chinese PATCH");
+
+  await selectInput();
+  await cdp.send("Input.insertText", { text: "abc" });
+  await cdp.waitFor(`${button}.disabled`);
+  await enter();
+  await sleep(400);
+  assert.deepEqual(await cdp.eval("window.__generates"), []);
+  await selectInput();
+  await cdp.send("Input.insertText", { text: "中文合法备注" });
+  await cdp.waitFor(`!${button}.disabled`);
+  await enter();
+  await cdp.waitFor("window.__generates.length >= 1");
+  await sleep(400);
+  assert.deepEqual(await cdp.eval("window.__generates.map(r => r.prompt)"), ["提交：中文合法备注"]);
+  console.log("PASS Edge physical Enter: blocked invalid note and submitted valid Chinese note exactly once");
+
 } finally {
   cdp?.close();
   browser?.kill();
