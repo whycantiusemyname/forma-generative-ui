@@ -1,10 +1,14 @@
 import os
+from urllib.parse import quote
 from dataclasses import dataclass, field
 
 OPENAI_MODEL = "gpt-6.2-sol"
 FIELDS = {
     "FORMA_PROVIDER", "OPENAI_API_KEY", "OPENAI_BASE_URL",
-    "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL",
+    'DEEPSEEK_API_KEY', 'DEEPSEEK_MODEL', 'OPENAI_MODEL',
+    "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_BASE_URL",
+    "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_BASE_URL",
+    "OLLAMA_API_KEY", "OLLAMA_MODEL", "OLLAMA_BASE_URL",
 }
 
 
@@ -17,7 +21,8 @@ class APIConfig:
 
     @property
     def name(self):
-        return "DeepSeek" if self.provider == "deepseek" else "OpenAI"
+        return {"openai": "OpenAI", "deepseek": "DeepSeek", "anthropic": "Anthropic",
+                "gemini": "Gemini", "ollama": "Ollama"}[self.provider]
 
     @property
     def key_variable(self):
@@ -58,6 +63,19 @@ def load_config(path):
     if provider == "openai":
         base = values.get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
         return APIConfig(
-            provider, OPENAI_MODEL, base.rstrip("/") + "/responses", values.get("OPENAI_API_KEY", ""),
+            provider, values.get("OPENAI_MODEL") or OPENAI_MODEL, base.rstrip("/") + "/responses", values.get("OPENAI_API_KEY", ""),
         )
-    raise ValueError("FORMA_PROVIDER 仅支持 openai 或 deepseek。")
+    defaults = {
+        "anthropic": ("claude-sonnet-4-5", "https://api.anthropic.com/v1", "/messages"),
+        "gemini": ("gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta", None),
+        "ollama": ("qwen2.5:14b", "http://127.0.0.1:11434/v1", "/chat/completions"),
+    }
+    if provider not in defaults:
+        raise ValueError("FORMA_PROVIDER 仅支持 openai、deepseek、anthropic、gemini 或 ollama。")
+    default_model, default_base, suffix = defaults[provider]
+    prefix = provider.upper()
+    model = values.get(prefix + "_MODEL") or default_model
+    base = (values.get(prefix + "_BASE_URL") or default_base).rstrip("/")
+    if suffix is None:
+        suffix = "/models/" + quote(model, safe="") + ":streamGenerateContent?alt=sse"
+    return APIConfig(provider, model, base + suffix, values.get(prefix + "_API_KEY", ""))
