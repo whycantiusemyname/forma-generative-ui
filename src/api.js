@@ -5,9 +5,11 @@ export async function api(path, method = "GET", body, keepalive = false) {
     body: body ? JSON.stringify(body) : undefined,
     keepalive,
   });
-  const data = await response.json();
-  if (!response.ok) throw Error(data.error || "本地服务请求失败");
-  return data;
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw Object.assign(Error(data?.error || "本地服务请求失败"), { status: response.status });
+  }
+  return response.json();
 }
 export async function generate(body, onEvent) {
   const response = await fetch("/api/generate", {
@@ -47,6 +49,7 @@ export async function generate(body, onEvent) {
   if (!complete) throw Error("生成连接中断，正在恢复已保存的内容。");
 }
 
+const rejected = new Map();
 const retries = new Map();
 const timers = new Map(),
   inflight = new Map(),
@@ -77,7 +80,7 @@ function flush(id, unload = false) {
   timers.delete(id);
   const delta = pending.get(id);
   if (inflight.has(id)) return inflight.get(id).done;
-  if (!delta) return;
+  if (!delta) return rejected.get(id)?.result ?? { ok: true };
   pending.delete(id);
   const write = { changes: delta };
   inflight.set(id, write);
@@ -85,7 +88,8 @@ function flush(id, unload = false) {
   return write.done;
 }
 async function saveState(id, delta, unload) {
-  let failed = false;
+  let retrying = false;
+  let rejection;
   try {
     await api(
       "/api/messages/" + id + "/state",
@@ -93,9 +97,24 @@ async function saveState(id, delta, unload) {
       { changes: delta },
       unload,
     );
+    const invalid = rejected.get(id);
+    if (invalid) {
+      for (const key of Object.keys(delta)) invalid.keys.delete(key);
+      if (!invalid.keys.size) rejected.delete(id);
+    }
     retries.delete(id);
-  } catch {
-    failed = true;
+    return rejected.get(id)?.result ?? { ok: true };
+  } catch (err) {
+    const error = err.message || "状态保存失败";
+    const result = { ok: false, error, status: err.status };
+    if (err.status >= 400 && err.status < 500) {
+      const keys = new Set([...(rejected.get(id)?.keys || []), ...Object.keys(delta)]);
+      rejected.set(id, { keys, result });
+      retries.delete(id);
+      rejection = { id, error };
+      return result;
+    }
+    retrying = true;
     pending.set(id, { ...delta, ...pending.get(id) });
     const delay = Math.min(30000, (retries.get(id) || 600) * 2);
     if (!retries.has(id))
@@ -108,16 +127,22 @@ async function saveState(id, delta, unload) {
         setTimeout(() => flush(id), delay),
       );
     }
+    return result;
   } finally {
     inflight.delete(id);
     remember(id);
-    if (pending.has(id) && !failed) flush(id, unload);
+    if (rejection) window.dispatchEvent(new CustomEvent("forma-state-rejected", { detail: rejection }));
+    if (pending.has(id) && !retrying) flush(id, unload);
   }
 }
 export async function flushState(id) {
   // An earlier write may already be in flight when a user submits the form.
-  await inflight.get(id)?.done;
-  await flush(id);
+  let result;
+  do {
+    result = await flush(id);
+    if (!result.ok) return result;
+  } while (pending.has(id) || inflight.has(id));
+  return result;
 }
 export function flushAll(unload = false) {
   for (const id of pending.keys()) flush(id, unload);
