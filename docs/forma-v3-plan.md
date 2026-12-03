@@ -50,9 +50,9 @@
 ### Phase 3-0（主控串行前置，单次干净提交）
 1. 落地上述三条核心接口（`revision` + `409`、`sandbox-app` Schema / 80 KB 字节预算 / literal-only / `sandbox_contract`、过期工具链终止）；
 2. 修复全部 4 处已实测的双端不一致反例：
-   - **反例 1**：[runtime-core.js](file:///D:/GenUI/src/runtime-core.js#L197) `validName` 对齐 [store.py](file:///D:/GenUI/server/store.py#L243) `KEY` 正则 `/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/`（拒收 `a.b`）；
-   - **反例 2**：[runtime-core.js](file:///D:/GenUI/src/runtime-core.js#L555) 字符串 4,000 上限改用 `codePointLength`（与 Python `len()` 统一为 Unicode 码点，对齐 2,001 emoji）；
-   - **反例 3**：[store.py](file:///D:/GenUI/server/store.py#L273) `valid_json` 嵌套对象键长增加 `len(k) <= 128`（与 JS 统一拒收 129 字符嵌套键）；
+   - **反例 1**：[runtime-core.js](../src/runtime-core.js#L197) `validName` 对齐 [store.py](../server/store.py#L243) `KEY` 正则 `/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/`（拒收 `a.b`）；
+   - **反例 2**：[runtime-core.js](../src/runtime-core.js#L555) 字符串 4,000 上限改用 `codePointLength`（与 Python `len()` 统一为 Unicode 码点，对齐 2,001 emoji）；
+   - **反例 3**：[store.py](../server/store.py#L273) `valid_json` 嵌套对象键长增加 `len(k) <= 128`（与 JS 统一拒收 129 字符嵌套键）；
    - **反例 4**：双端统一明确区分 `writableKeys`（DSL 动作与一般 JSON 可写键）与 `activityKeys`（`countdown` / 可编辑 `list` 的活动专用键，无 `bind` 时隐式取 `node.id`；`persistableKeys = writableKeys ∪ activityKeys`），消除两端“谁可写”的定义歧义；
 3. 补齐 Phase 3-0 回归测试（含 `callTool → send` 乱序测试、旧 `revision` PATCH 409 两类时序测试、4 处反例回归）并确保全绿。
 
@@ -79,7 +79,7 @@
 
 ## 3. 安全红线与四项独立可验证保证
 
-1. **宿主 CSP 零降级**：[serve.py](file:///D:/GenUI/serve.py#L41) 维持 `script-src 'self'`，仅新增 `frame-src 'self'`。
+1. **宿主 CSP 零降级**：[serve.py](../serve.py#L41) 维持 `script-src 'self'`，仅新增 `frame-src 'self'`。
 2. **沙箱四项独立可验证保证**：
    - **网络策略**：`/sandbox/runner.html` 返回独立 CSP（`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; media-src data: blob:; worker-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'`）+ 静态外链扫描拦截；
    - **源隔离**：`<iframe src="/sandbox/runner.html" sandbox="allow-scripts" referrerpolicy="no-referrer">`（无 `allow-same-origin` / `allow-top-navigation` / `allow-popups` / `allow-forms`）；

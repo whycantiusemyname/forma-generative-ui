@@ -39,6 +39,27 @@ class StaleRevisionError(ValueError):
         self.current_revision = current_revision
 
 
+_PRESET_VERIFY_CACHE = {}
+
+
+def _preset_verify_json(preset):
+    if isinstance(preset.get("verify"), dict):
+        return encode(preset["verify"])
+    nodes = preset.get("nodes") or []
+    if not any(isinstance(n, dict) and n.get("type") == "sandbox-app" for n in nodes):
+        return ""
+    key = preset.get("key") or encode(nodes)
+    cached = _PRESET_VERIFY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    from . import verifier
+
+    report = verifier.verify_nodes(nodes, revision=1)
+    encoded = encode(report) if isinstance(report, dict) else ""
+    _PRESET_VERIFY_CACHE[key] = encoded
+    return encoded
+
+
 def init(path):
     global FILE
     FILE = path
@@ -81,9 +102,7 @@ def init(path):
             preset = EXAMPLES.get(row["preset"])
             if preset:
                 data = encode(preset["nodes"])
-                verify_json = (
-                    encode(preset["verify"]) if isinstance(preset.get("verify"), dict) else ""
-                )
+                verify_json = _preset_verify_json(preset)
                 c.execute(
                     "UPDATE messages SET text=?,nodes=?,verify=? WHERE chat=? AND status='example' AND (nodes<>? OR text<>? OR verify<>?)",
                     (preset["intro"], data, verify_json, row["id"], data, preset["intro"], verify_json),
@@ -97,7 +116,7 @@ def seed(c, key):
     e = EXAMPLES[key]
     chat = "example-" + key
     ts = time.time()
-    verify_json = encode(e["verify"]) if isinstance(e.get("verify"), dict) else ""
+    verify_json = _preset_verify_json(e)
     c.execute("INSERT INTO chats VALUES(?,?,?,?)", (chat, e["title"], key, ts))
     c.execute(
         "INSERT INTO messages(id,chat,role,text,status,created) VALUES(?,?,?,?,?,?)",

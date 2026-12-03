@@ -19,6 +19,7 @@ import { chartDefaults } from "./chart-bindings";
 import { ChartExplorer } from "./chart-explorer";
 import { MotionMedia } from "./motion-media";
 import { Flight } from "./travel";
+import { SandboxApp } from "./sandbox-app";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import {
@@ -1131,7 +1132,18 @@ function PartView({ n, ctx, controlled }) {
         ].includes(t)
       )
         view = <MotionMedia {...props} />;
-      else
+      else if (t === "sandbox-app") {
+        const bindKey = typeof p.bind === "string" ? p.bind : "";
+        view = (
+          <SandboxApp
+            node={n}
+            message={ctx.message}
+            value={bindKey ? ctx.values[bindKey] : undefined}
+            defaultValue={bindKey ? ctx.defaults[bindKey] : p.initialState}
+            onChange={ctx.change}
+          />
+        );
+      } else
         view = (
           <Extra
             n={t === n.type ? n : { ...n, type: t }}
@@ -1385,6 +1397,7 @@ export function RenderedUI({
   };
   const ctx = {
     mid: message.id,
+    message,
     values,
     defaults: rendered.defaults,
     writableKeys: writableSet,

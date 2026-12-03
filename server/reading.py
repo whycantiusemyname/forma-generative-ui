@@ -53,6 +53,12 @@ def description(nodes):
                 lines.append(value)
         elif kind == "countdown":
             lines.append(f"- {title or '倒计时'}，{p.get('seconds', 60)} 秒，可开始、暂停和重置。")
+        elif kind == "sandbox-app":
+            label = str(p.get("title") or "交互沙箱应用")
+            summary = str(p.get("summary") or "").strip()
+            lines.append(f"### {label}（离线沙箱应用）")
+            if summary:
+                lines.append(summary)
         elif kind == "list" and p.get("editable") and isinstance(p.get("items"), list):
             lines.append("- " + str(title or "可勾选和筛选的清单"))
             for item in p["items"][:12]:

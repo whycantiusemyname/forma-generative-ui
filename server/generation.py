@@ -238,9 +238,12 @@ def _model_turn(
             raise RuntimeError(
                 f"{getattr(api, 'name', provider)} 暂不支持强制联网搜索，请切换为自动/关闭联网或使用 OpenAI / DeepSeek。"
             )
+        user_prompt = turns[-1]["content"] if turns else None
         req_args = (
             api,
-            catalog.instructions(names, final=attempt + 1 == max_attempts),
+            catalog.instructions(
+                names, final=attempt + 1 == max_attempts, prompt=user_prompt
+            ),
             turns,
             effort,
             web_mode,

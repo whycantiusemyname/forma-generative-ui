@@ -1127,6 +1127,159 @@ SENSORS = example(
 )
 
 
+PHYSICS = example(
+    "physics",
+    "弹性碰撞沙箱",
+    "物理与沙箱",
+    "离线 2D Canvas 弹性碰撞实验室：点击画布投放小球，调节恢复系数与重力，支持状态持久化、刷新恢复与强制卸载重载。",
+    "sparkles",
+    "teal",
+    "做一个离线运行的二维弹性碰撞物理沙箱，支持点击画布投放小球、调节恢复系数和暂停/恢复，并保存当前参数。",
+    "下面是一个独立隔离运行的 `sandbox-app` 离线物理沙箱示例，通过服务端校验与指纹签核后才挂载，状态变更会自动落盘并在刷新后恢复。",
+    [
+        node("proto", "protocol", version=2),
+        node(
+            "collision_sim",
+            "sandbox-app",
+            title="2D 弹性碰撞物理沙箱",
+            summary="点击画布或按钮投放小球，调节恢复系数与暂停状态；完全离线运行，状态自动持久化。",
+            height=430,
+            bind="simState",
+            capabilities=["state", "resize"],
+            initialState={
+                "restitution": 0.9,
+                "count": 8,
+                "paused": False,
+                "note": "{{literal}}",
+            },
+            html=(
+                '<!-- {{literal}} -->'
+                '<div class="sim-shell" data-sentinel="{{literal}}">'
+                '<div class="sim-bar">'
+                '<label class="sim-ctrl">恢复系数 <input id="eRange" type="range" min="0.4" max="1.0" step="0.05" value="0.90" /><span id="eVal">0.90</span></label>'
+                '<span class="sim-stat">小球数：<strong id="ballCount">8</strong></span>'
+                '<div class="sim-btns">'
+                '<button id="dropBtn" type="button">投放小球</button>'
+                '<button id="toggleBtn" type="button">暂停</button>'
+                '<button id="resetBtn" type="button">重置</button>'
+                '</div></div>'
+                '<canvas id="stage" width="640" height="330"></canvas>'
+                '</div>'
+            ),
+            css=(
+                ":root{color-scheme:dark;}"
+                "body{margin:0;background:#18181b;color:#ededed;font:13px/1.4 system-ui,sans-serif;}"
+                ".sim-shell{display:flex;flex-direction:column;gap:8px;padding:10px;background:#212121;border-radius:10px;}"
+                ".sim-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;}"
+                ".sim-ctrl{display:flex;align-items:center;gap:6px;color:#d4d4d8;}"
+                ".sim-stat{color:#a1a1aa;}.sim-stat strong{color:#38bdf8;}"
+                ".sim-btns{display:flex;gap:6px;}"
+                "button{background:#27272a;color:#ededed;border:1px solid #3f3f46;border-radius:6px;padding:4px 10px;cursor:pointer;}"
+                "button:hover{border-color:#38bdf8;}"
+                "canvas{width:100%;height:330px;display:block;background:#18181b;border-radius:8px;border:1px solid #2e2e33;cursor:crosshair;}"
+            ),
+            js=(
+                "(function(){\n"
+                "  const LITERAL_SENTINEL = '{{literal}}';\n"
+                "  const canvas = document.getElementById('stage');\n"
+                "  const ctx = canvas.getContext('2d');\n"
+                "  const eRange = document.getElementById('eRange');\n"
+                "  const eVal = document.getElementById('eVal');\n"
+                "  const ballCountEl = document.getElementById('ballCount');\n"
+                "  const dropBtn = document.getElementById('dropBtn');\n"
+                "  const toggleBtn = document.getElementById('toggleBtn');\n"
+                "  const resetBtn = document.getElementById('resetBtn');\n"
+                "  const palette = ['#38bdf8','#34d399','#fbbf24','#f472b6','#a78bfa','#fb7185'];\n"
+                "  const defaults = { restitution: 0.9, count: 8, paused: false, note: LITERAL_SENTINEL };\n"
+                "  const saved = window.FormaSandbox && typeof window.FormaSandbox.getState === 'function' ? window.FormaSandbox.getState() : null;\n"
+                "  const state = Object.assign({}, defaults, saved && typeof saved === 'object' ? saved : {});\n"
+                "  let balls = [];\n"
+                "  function persist() {\n"
+                "    if (window.FormaSandbox && typeof window.FormaSandbox.saveState === 'function') {\n"
+                "      window.FormaSandbox.saveState({ restitution: state.restitution, count: state.count, paused: state.paused, note: LITERAL_SENTINEL });\n"
+                "    }\n"
+                "  }\n"
+                "  function syncUI() {\n"
+                "    eRange.value = String(state.restitution);\n"
+                "    eVal.textContent = Number(state.restitution).toFixed(2);\n"
+                "    ballCountEl.textContent = String(state.count);\n"
+                "    toggleBtn.textContent = state.paused ? '继续' : '暂停';\n"
+                "  }\n"
+                "  function makeBall(i, x, y) {\n"
+                "    const r = 10 + (i % 4) * 3;\n"
+                "    const angle = (i * 2.39996) % (Math.PI * 2);\n"
+                "    const speed = 1.8 + (i % 5) * 0.4;\n"
+                "    return { x: x ?? (44 + ((i * 63) % (canvas.width - 88))), y: y ?? (44 + ((i * 47) % (canvas.height - 88))), vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r, m: r * r, color: palette[i % palette.length] };\n"
+                "  }\n"
+                "  function seedBalls() {\n"
+                "    balls = [];\n"
+                "    const n = Math.max(1, Math.min(40, Number(state.count) || 8));\n"
+                "    state.count = n;\n"
+                "    for (let i = 0; i < n; i++) balls.push(makeBall(i));\n"
+                "    syncUI();\n"
+                "  }\n"
+                "  function step() {\n"
+                "    const w = canvas.width, h = canvas.height, e = Number(state.restitution) || 0.9;\n"
+                "    for (const b of balls) {\n"
+                "      b.x += b.vx; b.y += b.vy;\n"
+                "      if (b.x - b.r < 0) { b.x = b.r; b.vx = Math.abs(b.vx) * e; }\n"
+                "      else if (b.x + b.r > w) { b.x = w - b.r; b.vx = -Math.abs(b.vx) * e; }\n"
+                "      if (b.y - b.r < 0) { b.y = b.r; b.vy = Math.abs(b.vy) * e; }\n"
+                "      else if (b.y + b.r > h) { b.y = h - b.r; b.vy = -Math.abs(b.vy) * e; }\n"
+                "    }\n"
+                "    for (let i = 0; i < balls.length; i++) {\n"
+                "      for (let j = i + 1; j < balls.length; j++) {\n"
+                "        const a = balls[i], b = balls[j];\n"
+                "        const dx = b.x - a.x, dy = b.y - a.y, dist = Math.hypot(dx, dy), minD = a.r + b.r;\n"
+                "        if (dist > 0 && dist < minD) {\n"
+                "          const nx = dx / dist, ny = dy / dist, ov = (minD - dist) * 0.5;\n"
+                "          a.x -= nx * ov; a.y -= ny * ov; b.x += nx * ov; b.y += ny * ov;\n"
+                "          const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;\n"
+                "          if (vn < 0) {\n"
+                "            const imp = (-(1 + e) * vn) / (1 / a.m + 1 / b.m);\n"
+                "            a.vx -= (imp / a.m) * nx; a.vy -= (imp / a.m) * ny;\n"
+                "            b.vx += (imp / b.m) * nx; b.vy += (imp / b.m) * ny;\n"
+                "          }\n"
+                "        }\n"
+                "      }\n"
+                "    }\n"
+                "  }\n"
+                "  function draw() {\n"
+                "    ctx.clearRect(0, 0, canvas.width, canvas.height);\n"
+                "    ctx.strokeStyle = 'rgba(255,255,255,0.06)';\n"
+                "    for (let x = 40; x < canvas.width; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke(); }\n"
+                "    for (let y = 40; y < canvas.height; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }\n"
+                "    for (const b of balls) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fillStyle = b.color; ctx.fill(); }\n"
+                "  }\n"
+                "  function loop() { if (!state.paused) step(); draw(); requestAnimationFrame(loop); }\n"
+                "  function dropBall(x, y) {\n"
+                "    if (balls.length >= 40) return;\n"
+                "    balls.push(makeBall(balls.length, x, y));\n"
+                "    state.count = balls.length;\n"
+                "    syncUI();\n"
+                "    persist();\n"
+                "  }\n"
+                "  dropBtn.addEventListener('click', function() { dropBall(); });\n"
+                "  canvas.addEventListener('click', function(ev) {\n"
+                "    const rect = canvas.getBoundingClientRect();\n"
+                "    const sx = (ev.clientX - rect.left) * (canvas.width / rect.width);\n"
+                "    const sy = (ev.clientY - rect.top) * (canvas.height / rect.height);\n"
+                "    dropBall(sx, sy);\n"
+                "  });\n"
+                "  eRange.addEventListener('input', function() { state.restitution = Number(eRange.value); syncUI(); persist(); });\n"
+                "  toggleBtn.addEventListener('click', function() { state.paused = !state.paused; syncUI(); persist(); });\n"
+                "  resetBtn.addEventListener('click', function() { Object.assign(state, defaults); seedBalls(); persist(); });\n"
+                "  if (window.FormaSandbox && typeof window.FormaSandbox.onReset === 'function') {\n"
+                "    window.FormaSandbox.onReset(function(next) { Object.assign(state, defaults, next && typeof next === 'object' ? next : {}); seedBalls(); });\n"
+                "  }\n"
+                "  seedBalls();\n"
+                "  requestAnimationFrame(loop);\n"
+                "})();"
+            ),
+        ),
+    ],
+)
+
 EXAMPLES = {
     e["key"]: e
     for e in (
@@ -1141,6 +1294,7 @@ EXAMPLES = {
         STUDY,
         OBSERVATORY,
         SENSORS,
+        PHYSICS,
         catalogue(),
         example(
             "styles",
