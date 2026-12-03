@@ -245,6 +245,72 @@ class Phase30ContractTests(unittest.TestCase):
         windowed = store.recent_messages(self.chat, exclude_mid=self.mid, limit=12)
         self.assertEqual(full, windowed)
 
+    def test_cross_language_canonical_hash_floats_exponents_and_numeric_keys(self):
+        from server import verifier
+
+        cases = [
+            ("int_valued_float", 1.0),
+            ("neg_zero", -0.0),
+            ("scientific_small", 1e-7),
+            ("decimal_fraction", 0.15),
+            ("numeric_keys", {"2": "a", "10": "b", "1": "c"}),
+            (
+                "nested_mix",
+                {
+                    "2": 1.0,
+                    "10": 1e-7,
+                    "nested": {"100": -0.0, "20": 3.141592653589793, "中文": [1.0, 2, 1e-7]},
+                },
+            ),
+        ]
+        for label, init_state in cases:
+            with self.subTest(case=label):
+                node = {
+                    "id": "sim",
+                    "parent": "root",
+                    "type": "sandbox-app",
+                    "props": {
+                        "title": "Hash Parity",
+                        "bind": "simState",
+                        "capabilities": ["state", "resize"],
+                        "initialState": init_state,
+                        "html": "<div id='app'>ok</div>",
+                        "css": "body{margin:0}",
+                        "js": "const x = 1;",
+                    },
+                }
+                report = verifier.verify_nodes([node], revision=1)
+                self.assertTrue(report["ok"], report)
+                payload = json.dumps(
+                    {
+                        "message": {"status": "done", "revision": 1, "verify": report},
+                        "node": node,
+                        "tampered": {**node, "props": {**node["props"], "js": "const x = 2;"}},
+                    },
+                    ensure_ascii=False,
+                )
+                out = subprocess.check_output(
+                    [
+                        "node",
+                        "--input-type=module",
+                        "-e",
+                        (
+                            "import {canRunSandboxApp} from './src/sandbox-contract.js';"
+                            "const d = JSON.parse(process.argv[1]);"
+                            "console.log(JSON.stringify({"
+                            "ok: canRunSandboxApp(d.message, d.node),"
+                            "tampered: canRunSandboxApp(d.message, d.tampered)"
+                            "}));"
+                        ),
+                        payload,
+                    ],
+                    text=True,
+                    encoding="utf-8",
+                ).strip()
+                res = json.loads(out)
+                self.assertEqual(res["ok"], {"allowed": True, "reason": "verified"})
+                self.assertEqual(res["tampered"], {"allowed": False, "reason": "source_mismatch"})
+
 
 if __name__ == "__main__":
     unittest.main()

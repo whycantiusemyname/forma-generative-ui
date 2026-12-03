@@ -202,3 +202,88 @@ test("Blocker 3: isStale (reset / chat switch) aborts in-flight callTool -> send
   assert.deepEqual(sent, []);
   assert.deepEqual(patches, []);
 });
+
+test("P1: legacy localStorage pending patch migrates to baseline revision 1 (200 on rev1, 409 dropped on rev2)", async (t) => {
+  const storage = new Map([
+    ["forma.pending.m-rev1", JSON.stringify({ x: 10 })],
+    ["forma.pending.m-rev2", JSON.stringify({ x: 20 })],
+  ]);
+  const events = [];
+  globalThis.window = {
+    addEventListener() {},
+    dispatchEvent(ev) {
+      events.push(ev.type);
+    },
+  };
+  globalThis.document = { hidden: false, addEventListener() {} };
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  };
+  Object.defineProperty(globalThis.localStorage, "length", { get: () => storage.size });
+  // Make Object.keys(localStorage) return our seeded keys
+  const lsProxy = new Proxy(
+    {},
+    {
+      ownKeys: () => [...storage.keys()],
+      getOwnPropertyDescriptor: (_, k) =>
+        storage.has(k) ? { enumerable: true, configurable: true, value: storage.get(k) } : undefined,
+      get: (_, prop) => {
+        if (prop === "getItem") return (k) => (storage.has(k) ? storage.get(k) : null);
+        if (prop === "setItem") return (k, v) => storage.set(k, String(v));
+        if (prop === "removeItem") return (k) => storage.delete(k);
+        return storage.get(prop);
+      },
+    },
+  );
+  globalThis.localStorage = lsProxy;
+
+  const sentBodies = new Map();
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    sentBodies.set(url, body);
+    if (url.includes("m-rev2")) {
+      return Response.json(
+        { error: "stale", code: "stale_revision", revision: 2 },
+        { status: 409 },
+      );
+    }
+    return Response.json({ state: body.changes });
+  });
+
+  const api = await import(`../src/api.js?legacy-migration=${Date.now()}`);
+  api.restorePending();
+  const r1 = await api.flushState("m-rev1", 1);
+  const r2 = await api.flushState("m-rev2", 2);
+
+  assert.equal(sentBodies.get("/api/messages/m-rev1/state")?.revision, 1);
+  assert.equal(sentBodies.get("/api/messages/m-rev2/state")?.revision, 1);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(storage.size, 0);
+  assert.equal(events.includes("forma-state-rejected"), false);
+});
+
+test("P1 boundary: executeAction checks merged state <= 128000 bytes and allows exact patch + revision envelope", () => {
+  const nodes = [
+    { id: "p", parent: "root", type: "protocol", props: { version: 2 } },
+    { id: "s", parent: "root", type: "state", props: { values: { a: [], b: "" } } },
+    {
+      id: "btn",
+      parent: "root",
+      type: "button",
+      props: { label: "Write", on: { click: { op: "set", target: "b", value: "{{$value}}" } } },
+    },
+  ];
+  // Existing state already occupies ~126 KB; adding a small patch pushes merged state > 128 KB
+  const bigArr = Array.from({ length: 14 }, () => "文".repeat(3000)); // ~126,045 UTF-8 bytes
+  const overflow = executeAction({
+    nodes,
+    state: { a: bigArr, b: "" },
+    instanceId: "btn",
+    event: "click",
+    value: "文".repeat(1000),
+  });
+  assert.equal(overflow.ok, false);
+});

@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import http from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -224,13 +225,90 @@ with store.db() as c:
   assert.equal(code, 0, "Failed to seed v3 E2E fixtures");
 }
 
+function startMockOpenAIServer() {
+  let callCount = 0;
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      callCount += 1;
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+      });
+      const emit = (obj) => res.write("data: " + JSON.stringify(obj) + "\n\n");
+      const intro = JSON.stringify({ type: "intro", text: callCount === 1 ? "初版生成中…" : "修复后生成完成。" });
+      const proto = JSON.stringify({ id: "p", parent: "root", type: "protocol", props: { version: 2 } });
+      const badSandbox = JSON.stringify({
+        id: "live_sim",
+        parent: "root",
+        type: "sandbox-app",
+        props: {
+          title: "流式修复沙箱",
+          summary: "初版带语法错触发自动修复",
+          height: 220,
+          bind: "liveState",
+          capabilities: ["state", "resize"],
+          initialState: { clicks: 0 },
+          html: "<div id='liveRoot'>broken</div>",
+          js: "function broken( { return 1;",
+        },
+      });
+      const goodSandbox = JSON.stringify({
+        id: "live_sim",
+        parent: "root",
+        type: "sandbox-app",
+        props: {
+          title: "流式修复沙箱",
+          summary: "修复后含浮点与数字键初始状态并自动挂载",
+          height: 220,
+          bind: "liveState",
+          capabilities: ["state", "resize"],
+          initialState: { clicks: 0, ratio: 1.0, eps: 1e-7, map: { "2": "a", "10": "b" } },
+          html: "<div id='liveRoot'><span id='liveReady'>REPAIRED_OK</span><span id='liveClicks'>0</span><button id='liveInc' type='button'>+1</button></div>",
+          css: "body{margin:0;padding:12px;background:#18181b;color:#ededed;font:14px sans-serif;}",
+          js: "(function(){const st=Object.assign({clicks:0},window.FormaSandbox.getState()||{});const el=document.getElementById('liveClicks');el.textContent=String(st.clicks);document.getElementById('liveInc').onclick=function(){st.clicks+=1;el.textContent=String(st.clicks);window.FormaSandbox.saveState(st);};})();",
+        },
+      });
+
+      const lines = callCount === 1 ? [intro, proto, badSandbox] : [intro, proto, goodSandbox];
+      for (let i = 0; i < lines.length; i++) {
+        emit({ type: "response.output_text.delta", delta: lines[i] + "\n" });
+        // Pause during round 1 streaming so browser can observe streaming state with 0 iframes
+        if (callCount === 1 && i === 1) await sleep(350);
+      }
+      emit({
+        type: "response.completed",
+        response: { status: "completed", usage: { input_tokens: 42 } },
+      });
+      res.end();
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({ server, port, getCalls: () => callCount });
+    });
+  });
+}
+
 async function run() {
   const dataDir = await mkdtemp(path.join(tmpdir(), "forma-v3-e2e-data-"));
   const edgeProfile = await mkdtemp(path.join(tmpdir(), "forma-v3-e2e-edge-"));
+  const mockAI = await startMockOpenAIServer();
   const serverProc = spawn(
     "python",
     ["serve.py", "--port", String(PORT), "--data-dir", dataDir],
-    { stdio: ["ignore", "pipe", "pipe"] },
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        FORMA_PROVIDER: "openai",
+        OPENAI_API_KEY: "mock-key-v3-e2e",
+        OPENAI_MODEL: "mock-v3-model",
+        OPENAI_BASE_URL: `http://127.0.0.1:${mockAI.port}/v1`,
+      },
+    },
   );
   let edgeProc;
   let cdp;
@@ -376,8 +454,83 @@ async function run() {
     await cdp.waitFor(`document.body.innerText.includes('当前标题：混合实验') && document.querySelector('iframe.sandbox-app-frame')`);
     console.log("PASS Entry 5: Mixed DSL v2 + sandbox-app renders live after dual verification");
 
-    console.log("\nALL 5 REAL EDGE V3 E2E ENTRIES PASSED!");
+    // ------------------------------------------------------------------
+    // ENTRY 6: Rapid saves (<50ms) + immediate Pause/Unload flushes last edit B
+    // ------------------------------------------------------------------
+    await cdp.eval(`window.location.hash = '#example-physics'`);
+    await cdp.waitFor(`document.querySelector('iframe.sandbox-app-frame')`);
+    const sbRapid = await cdp.waitForSandboxContext();
+    await cdp.waitFor(`document.getElementById('ballCount')?.textContent === '9'`, 10000, sbRapid);
+    // Rapidly click dropBtn twice within ~30ms (9 -> 10 immediate, 10 -> 11 queued in 150ms throttler)
+    await cdp.eval(`document.getElementById('dropBtn').click()`, sbRapid);
+    await sleep(30);
+    await cdp.eval(`document.getElementById('dropBtn').click()`, sbRapid);
+    // IMMEDIATELY click Pause/Unload while B is still inside the 150ms throttle window!
+    await cdp.eval(`document.querySelector('button[aria-label="暂停并卸载沙箱"]').click()`);
+    await cdp.waitFor(`!document.querySelector('iframe.sandbox-app-frame')`);
+    await sleep(400);
+    const chatAfterRapid = await (await fetch(`${BASE}/api/chats/example-physics`)).json();
+    const rapidMsg = chatAfterRapid.messages.find((m) => m.role === "assistant");
+    assert.equal(rapidMsg.state.simState?.count, 11, "Rapid second save B must be flushed before pause/unload");
+    await cdp.send("Page.reload", { ignoreCache: true });
+    await cdp.waitFor(`document.querySelector('iframe.sandbox-app-frame')`);
+    const sbAfterRapidReload = await cdp.waitForSandboxContext();
+    await cdp.waitFor(`document.getElementById('ballCount')?.textContent === '11'`, 10000, sbAfterRapidReload);
+    console.log("PASS Entry 6: Rapid save A -> +30ms save B -> immediate Pause flushed B and survived reload");
+
+    // ------------------------------------------------------------------
+    // ENTRY 7: Legacy localStorage plain patch migration on real page boot
+    // ------------------------------------------------------------------
+    await cdp.eval(`(() => {
+      localStorage.setItem('forma.pending.m-v3-good', JSON.stringify({ genState: { clicks: 5 } }));
+      localStorage.setItem('forma.pending.m-v3-rev', JSON.stringify({ genState: { clicks: 888 } }));
+    })()`);
+    await cdp.send("Page.reload", { ignoreCache: true });
+    await sleep(600);
+    const goodAfterMig = await (await fetch(`${BASE}/api/chats/chat-v3-good`)).json();
+    const revAfterMig = await (await fetch(`${BASE}/api/chats/chat-v3-rev`)).json();
+    assert.equal(goodAfterMig.messages.find((m) => m.id === "m-v3-good").state.genState?.clicks, 5, "Legacy patch should replay on rev=1");
+    assert.equal(revAfterMig.messages.find((m) => m.id === "m-v3-rev").state.genState?.clicks, 7, "Legacy patch must NOT overwrite rev=2");
+    console.log("PASS Entry 7: Legacy localStorage patch replayed on rev=1 and blocked (409) on rev=2");
+
+    // ------------------------------------------------------------------
+    // ENTRY 8: Real browser-initiated generation -> streaming placeholder (0 iframe)
+    //          -> Tier 2 auto-repair (rev 1->2) -> float/numeric-key initialState -> first mount!
+    // ------------------------------------------------------------------
+    await cdp.eval(`window.location.hash = '#new'`);
+    await cdp.waitFor(`document.querySelector('textarea')`);
+    await cdp.eval(`(() => {
+      const ta = document.querySelector('textarea');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, '生成一个离线物理沙箱演示');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await cdp.eval(`(() => {
+      const btn = document.querySelector('button[aria-label="发送"], button[type="submit"], .send');
+      if (!btn) throw new Error('Send button not found');
+      btn.click();
+    })()`);
+    // While round 1 is streaming, verify ZERO sandbox iframes mount prematurely
+    await cdp.waitFor(`document.body.innerText.includes('初版生成中') || document.body.innerText.includes('流式修复沙箱')`, 8000);
+    const duringStreamFrames = await cdp.eval(`document.querySelectorAll('iframe.sandbox-app-frame').length`);
+    assert.equal(duringStreamFrames, 0, "Zero sandbox iframes allowed while streaming / before verification");
+    // Wait for Tier 2 repair (round 2) to finish, verify, and mount live for the first time
+    await cdp.waitFor(`document.querySelector('iframe.sandbox-app-frame')`, 15000);
+    const sbLive = await cdp.waitForSandboxContext();
+    await cdp.waitFor(`document.getElementById('liveReady')?.textContent === 'REPAIRED_OK'`, 10000, sbLive);
+    assert.equal(mockAI.getCalls(), 2, "Must have executed exactly 1 initial round + 1 bounded repair round");
+    // Verify saved message has revision === 2 and float/numeric-key initialState passed canonical hash gate!
+    const liveChatId = await cdp.eval(`window.location.hash.slice(1)`);
+    const liveChat = await (await fetch(`${BASE}/api/chats/${liveChatId}`)).json();
+    const liveMsg = liveChat.messages.find((m) => m.role === "assistant");
+    assert.equal(liveMsg.revision, 2);
+    assert.equal(liveMsg.verify?.ok, true);
+    assert.equal(liveMsg.verify?.revision, 2);
+    console.log("PASS Entry 8: Browser-initiated generate -> 0-iframe streaming -> 1-shot repair (rev 2) -> float/numeric-key hash pass -> first mount!");
+
+    console.log("\nALL 8 REAL EDGE V3 E2E ENTRIES PASSED!");
   } finally {
+    try { mockAI?.server?.close(); } catch {}
     try { cdp?.close(); } catch {}
     try { edgeProc?.kill(); } catch {}
     try { serverProc?.kill(); } catch {}

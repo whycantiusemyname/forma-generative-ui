@@ -73,6 +73,16 @@ class Handler(BaseHTTPRequestHandler):
     def payload(self, max_bytes=64000):
         length = int(self.headers.get("Content-Length", "0"))
         if length < 0 or length > max_bytes:
+            # Drain a bounded amount of unread request bytes so Windows TCP
+            # does not send RST before the client reads the HTTP 400 response.
+            if length > 0:
+                remaining = min(length, 512 * 1024)
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 16384))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            self.close_connection = True
             raise ValueError("请求内容过长。")
         obj = json.loads(self.rfile.read(length) or b"{}")
         if not isinstance(obj, dict):
@@ -207,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         if not re.fullmatch(r"/api/messages/[\w-]+/state", path):
             return self.reply({"error": "未找到接口。"}, 404)
         try:
-            body = self.payload(128000)
+            body = self.payload(128256)
             changes = body.get("changes")
             expected_revision = body.get("revision")
             self.reply(

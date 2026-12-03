@@ -234,12 +234,46 @@ print(json.dumps({
 }, ensure_ascii=False))
 `;
 
+function benchFirstUsableControl(iterations = 200) {
+  const CONTROL_TYPES = new Set([
+    "slider", "number", "input", "select", "segments", "radio", "toggle",
+    "button", "checkbox", "textarea", "date", "color", "stepper", "rating",
+    "list", "countdown", "sandbox-app",
+  ]);
+  const ndjsonLines = GOLDEN_NODES.map((n) => JSON.stringify(n));
+  const measureOnce = () => {
+    const t0 = performance.now();
+    const acc = [];
+    for (const line of ndjsonLines) {
+      const node = JSON.parse(line);
+      acc.push(node);
+      if (CONTROL_TYPES.has(node.type)) {
+        const out = evaluateTree({ nodes: acc, state: {} });
+        if (out.roots.length > 0) return performance.now() - t0;
+      }
+    }
+    return performance.now() - t0;
+  };
+  const coldMs = measureOnce();
+  const samples = [];
+  for (let i = 0; i < iterations; i++) samples.push(measureOnce());
+  samples.sort((a, b) => a - b);
+  const pct = (p) => samples[Math.min(samples.length - 1, Math.floor(samples.length * p))];
+  return {
+    coldMs: Number(coldMs.toFixed(3)),
+    warmP50Ms: Number(pct(0.5).toFixed(3)),
+    warmP95Ms: Number(pct(0.95).toFixed(3)),
+    iterations,
+  };
+}
+
 function main() {
   const compileStats = benchJs(() => compileIR(GOLDEN_NODES), 300);
   const evalStats = benchJs(
     () => evaluateTree({ nodes: GOLDEN_NODES, state: {} }),
     300,
   );
+  const firstControlStats = benchFirstUsableControl(200);
 
   const python = findPython();
   const pyProc = spawnSync(python, ["-c", PYTHON_BENCH_SNIPPET], {
@@ -256,6 +290,7 @@ function main() {
   const report = {
     compileIR: compileStats,
     evaluateTree: evalStats,
+    firstUsableControl: firstControlStats,
     ...pyBench,
   };
 
@@ -263,6 +298,7 @@ function main() {
   const rows = [
     ["compileIR (JS, golden)", compileStats],
     ["evaluateTree (JS, golden)", evalStats],
+    ["firstUsableControl (local NDJSON)", firstControlStats],
     ["Tier 1 verifier (one-shot)", report.tier1Verifier.oneShot],
     ["Tier 1 verifier (daemon)", report.tier1Verifier.daemon],
     ["context_for 24 msgs (old scan)", report.contextFor["24"].oldFullScan],

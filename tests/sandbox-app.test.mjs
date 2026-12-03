@@ -743,3 +743,46 @@ test("public/sandbox-runner.html handshake, capability filtering, non-recompilin
     ),
   );
 });
+
+test("P1: rapid save A -> +50ms save B -> immediate pause/reload flushes B, while explicit reset cancels pending", () => {
+  let now = 1000;
+  const timers = new Map();
+  let nextTimerId = 1;
+  const committed = [];
+
+  const throttler = createStateThrottler(
+    (val) => committed.push(val),
+    150,
+    {
+      now: () => now,
+      setTimer: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, due: now + ms });
+        return id;
+      },
+      clearTimer: (id) => timers.delete(id),
+    },
+  );
+
+  // Save A commits immediately
+  assert.equal(throttler.push({ step: "A" }), "immediate");
+  assert.deepEqual(committed, [{ step: "A" }]);
+
+  // 50ms later, Save B is queued inside the 150ms throttle window
+  now += 50;
+  assert.equal(throttler.push({ step: "B" }), "queued");
+  assert.deepEqual(committed, [{ step: "A" }]);
+
+  // Immediate Pause or Reload calls flush() -> B MUST be committed synchronously
+  assert.equal(throttler.flush(), true);
+  assert.deepEqual(committed, [{ step: "A" }, { step: "B" }]);
+  assert.equal(timers.size, 0);
+
+  // Explicit reset scenario: Save C queued after 20ms, then cancel() discards C
+  now += 20;
+  assert.equal(throttler.push({ step: "C" }), "queued");
+  throttler.cancel();
+  assert.equal(timers.size, 0);
+  assert.equal(throttler.flush(), false);
+  assert.deepEqual(committed, [{ step: "A" }, { step: "B" }]);
+});

@@ -20,28 +20,60 @@ function compareCodePoints(a, b) {
   return a.length - b.length;
 }
 
-function normalizeJson(value) {
-  if (value === null || typeof value === "boolean" || typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number") {
-    return Object.is(value, -0) ? 0 : value;
-  }
+const _f64Buf = new ArrayBuffer(8);
+const _f64View = new DataView(_f64Buf);
+const _f64Bytes = new Uint8Array(_f64Buf);
+
+function canonicalNumber(value) {
+  if (!Number.isFinite(value)) return "null";
+  _f64View.setFloat64(0, value === 0 ? 0 : value, false);
+  let hex = "";
+  for (let i = 0; i < 8; i++) hex += _f64Bytes[i].toString(16).padStart(2, "0");
+  return "f64:" + hex;
+}
+
+export function canonicalHashInput(value) {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") return canonicalNumber(value);
+  if (typeof value === "string") return JSON.stringify(value);
   if (Array.isArray(value)) {
-    return value.map((item) => (item === undefined ? null : normalizeJson(item)));
+    return "[" + value.map((item) => canonicalHashInput(item)).join(",") + "]";
   }
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const key of Object.keys(value).sort(compareCodePoints)) {
-      if (value[key] !== undefined) out[key] = normalizeJson(value[key]);
-    }
-    return out;
+  if (typeof value === "object") {
+    const keys = Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort(compareCodePoints);
+    return (
+      "{" +
+      keys.map((k) => JSON.stringify(k) + ":" + canonicalHashInput(value[k])).join(",") +
+      "}"
+    );
   }
-  return null;
+  return "null";
 }
 
 export function canonicalJson(value) {
-  return JSON.stringify(normalizeJson(value));
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? JSON.stringify(Object.is(value, -0) ? 0 : value) : "null";
+  }
+  if (typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return "[" + value.map((item) => canonicalJson(item)).join(",") + "]";
+  }
+  if (typeof value === "object") {
+    const keys = Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort(compareCodePoints);
+    return (
+      "{" +
+      keys.map((k) => JSON.stringify(k) + ":" + canonicalJson(value[k])).join(",") +
+      "}"
+    );
+  }
+  return "null";
 }
 
 function utf8Bytes(str) {
@@ -181,7 +213,7 @@ export function sandboxSourcePayload(node) {
 }
 
 export function sandboxSourceHash(node) {
-  return sha256Hex(canonicalJson(sandboxSourcePayload(node)));
+  return sha256Hex(canonicalHashInput(sandboxSourcePayload(node)));
 }
 
 export function canRunSandboxApp(message, node) {

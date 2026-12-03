@@ -1,9 +1,46 @@
 import hashlib
 import json
+import math
+import struct
 
 ALLOWED_SANDBOX_CAPABILITIES = ("state", "resize")
 SANDBOX_LITERAL_FIELDS = ("html", "css", "js", "initialState")
 SANDBOX_MAX_PROPS_BYTES = 80000
+_MAX_SAFE_INT = 9007199254740991
+
+
+def _canonical_number(value):
+    if type(value) is int and abs(value) > _MAX_SAFE_INT:
+        return "i:" + str(value)
+    fv = float(value)
+    if not math.isfinite(fv):
+        return "null"
+    if fv == 0.0:
+        fv = 0.0
+    return "f64:" + struct.pack(">d", fv).hex()
+
+
+def canonical_hash_input(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return _canonical_number(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(canonical_hash_input(item) for item in value) + "]"
+    if isinstance(value, dict):
+        parts = []
+        for key in sorted(value.keys()):
+            parts.append(
+                json.dumps(str(key), ensure_ascii=False)
+                + ":"
+                + canonical_hash_input(value[key])
+            )
+        return "{" + ",".join(parts) + "}"
+    return "null"
 
 
 def canonical_json(value):
@@ -30,7 +67,7 @@ def sandbox_source_payload(node):
 
 
 def sandbox_source_hash(node):
-    raw = canonical_json(sandbox_source_payload(node)).encode("utf-8")
+    raw = canonical_hash_input(sandbox_source_payload(node)).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 

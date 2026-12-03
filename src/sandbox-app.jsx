@@ -505,6 +505,7 @@ export function SandboxApp({
         return;
       }
       lastCommittedJsonRef.current = canonicalJson(nextState);
+      latestRef.current.currentState = nextState;
       commitChange({ [currentBind]: nextState });
     });
     throttlerRef.current = throttler;
@@ -577,13 +578,15 @@ export function SandboxApp({
   }, [gate.allowed, paused, value]);
 
   function handlePauseToggle() {
-    throttlerRef.current?.cancel();
     if (paused) {
+      throttlerRef.current?.cancel();
       setRuntimeError(null);
       setPaused(false);
       setViewMode("run");
       setReloadNonce((n) => n + 1);
     } else {
+      // Flush latest queued state within the same content revision before unmounting.
+      throttlerRef.current?.flush();
       activeTokenRef.current = "";
       initializedRef.current = false;
       setPaused(true);
@@ -591,7 +594,7 @@ export function SandboxApp({
   }
 
   function handleReload() {
-    throttlerRef.current?.cancel();
+    throttlerRef.current?.flush();
     setRuntimeError(null);
     setPaused(false);
     setViewMode("run");

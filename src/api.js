@@ -258,11 +258,13 @@ export function restorePending() {
         if (raw && typeof raw === "object") {
           if ("changes" in raw && typeof raw.changes === "object" && raw.changes) {
             pending.set(id, {
-              revision: Number.isInteger(raw.revision) ? raw.revision : null,
+              revision: Number.isInteger(raw.revision) ? raw.revision : 1,
               changes: raw.changes,
             });
           } else {
-            pending.set(id, { revision: null, changes: raw });
+            // Migrate pre-v3 legacy localStorage entries to baseline revision 1 so
+            // they replay cleanly on un-retried replies and get 409 on retried rev >= 2.
+            pending.set(id, { revision: 1, changes: raw });
           }
         }
       }

@@ -998,7 +998,11 @@ export function executeAction({
     }
     run(events[event]);
     for (const v of Object.values(patch)) assertProtocolJson(v);
-    if (utf8ByteLength(JSON.stringify({ changes: patch })) > 128000)
+    const mergedState = { ...state, ...patch };
+    if (
+      utf8ByteLength(JSON.stringify({ changes: patch, revision: 1 })) > 128256 ||
+      utf8ByteLength(JSON.stringify(mergedState)) > 128000
+    )
       throw Error("状态补丁超过大小限制");
     return { ok: true, patch, nextState: draft, hostOps, diagnostics };
   } catch (err) {
