@@ -469,7 +469,7 @@ def safe_template(value):
     return True
 
 
-def valid_actions(actions, count, depth=0):
+def valid_actions(actions, count, depth=0, check_action=None):
     if depth > 6:
         return False
     sequence = actions if isinstance(actions, list) else [actions]
@@ -545,8 +545,8 @@ def valid_actions(actions, count, depth=0):
         if op == "if" and not isinstance(action["test"], (str, bool)):
             return False
         if op == "if" and (
-            not valid_actions(action["then"], count, depth + 1)
-            or not valid_actions(action.get("else", []), count, depth + 1)
+            not valid_actions(action["then"], count, depth + 1, check_action)
+            or not valid_actions(action.get("else", []), count, depth + 1, check_action)
         ):
             return False
         if op == "openUrl":
@@ -556,6 +556,8 @@ def valid_actions(actions, count, depth=0):
                 or re.match(r"https?://[^/\s]+", url, re.IGNORECASE)
             ):
                 return False
+        if check_action is not None and not check_action(action):
+            return False
     return True
 
 
@@ -571,12 +573,89 @@ def allowed_events(kind):
     return LEGACY_EVENTS.get(kind, [])
 
 
+def lifecycle_error(props, keys=None, allowed_tools=()):
+    """Check automatic actions structurally, and resolve references when verifying."""
+    if not isinstance(props, dict) or props.keys() - {"onMount", "watches", "timers"}:
+        return "props"
+
+    def permitted(action):
+        op = action["op"]
+        if op in ("send", "openUrl", "copy"):
+            return False
+        if keys is None:
+            return True
+        targets = [action[k] for k in ("target", "resultTarget", "statusTarget", "errorTarget")
+                   if k in action]
+        if op == "reset":
+            targets = action.get("targets", [])
+        return (
+            all(t in keys["writableKeys"] for t in targets)
+            and (op != "callTool" or action["tool"] in allowed_tools)
+        )
+
+    def actions_ok(actions):
+        return valid_actions(actions, [0], check_action=permitted)
+
+    def bounded(value, low, high):
+        return type(value) in (int, float) and low <= value <= high
+
+    if "onMount" in props and not actions_ok(props["onMount"]):
+        return "onMount"
+    watches = props.get("watches", [])
+    if not isinstance(watches, list) or len(watches) > 16:
+        return "watches"
+    for i, rule in enumerate(watches):
+        field = f"watches[{i}]"
+        if not isinstance(rule, dict) or rule.keys() - {"id", "key", "keys", "debounceMs", "maxPerSec", "do"}:
+            return field
+        if "id" in rule and not isinstance(rule["id"], str):
+            return field + ".id"
+        names = rule.get("keys", [])
+        if not isinstance(names, list):
+            return field + ".keys"
+        if "key" in rule:
+            names = [rule["key"], *names]
+        if not names or not all(map(store.valid_name, names)):
+            return field + ".keys"
+        if keys and set(names) - keys["writableKeys"] - keys["computedKeys"]:
+            return field + ".keys"
+        if not bounded(rule.get("debounceMs", 0), 0, 5000):
+            return field + ".debounceMs"
+        if not bounded(rule.get("maxPerSec", 1), 1, 10):
+            return field + ".maxPerSec"
+        if not actions_ok(rule.get("do")):
+            return field + ".do"
+    timers = props.get("timers", [])
+    if not isinstance(timers, list) or len(timers) > 8:
+        return "timers"
+    ids = set()
+    for i, rule in enumerate(timers):
+        field = f"timers[{i}]"
+        if not isinstance(rule, dict) or rule.keys() - {"id", "intervalMs", "when", "persist", "do"}:
+            return field
+        ident = rule.get("id")
+        if not store.valid_name(ident) or ident in ids:
+            return field + ".id"
+        ids.add(ident)
+        if not bounded(rule.get("intervalMs"), 50, 60000):
+            return field + ".intervalMs"
+        if not isinstance(rule.get("when", True), (str, bool)):
+            return field + ".when"
+        if rule.get("persist", "onPause") not in ("onPause", "never", "always"):
+            return field + ".persist"
+        if not actions_ok(rule.get("do")):
+            return field + ".do"
+    return None
+
+
 def normalize_control(kind, props, declared):
     """Return an invalid field, or commit the declaration after all checks pass."""
     if kind == "protocol" and (
         type(props.get("version")) is not int or props["version"] != 2
     ):
         return "version"
+    if kind == "lifecycle":
+        return lifecycle_error(props)
     names = []
     if kind == "state":
         values = store.state_values(props)
@@ -792,6 +871,8 @@ def generate(
             item.get("parent") != "root" or len(parents) > 1 or "when" in node
         ):
             field = "parent"
+        elif kind == "lifecycle" and kind in accepted_meta_kinds:
+            field = "type"
         elif "when" in node and not isinstance(node["when"], (str, bool)):
             field = "when"
         else:

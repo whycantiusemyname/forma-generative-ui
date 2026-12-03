@@ -55,6 +55,34 @@
     "writableBind": false,
     "description": "Root ordered items [{name,expr}]."
   },
+  "lifecycle": {
+    "props": {
+      "onMount": {
+        "type": "any",
+        "phase": "literal",
+        "required": false,
+        "description": "One action object or an array of actions."
+      },
+      "watches": {
+        "type": "array",
+        "phase": "literal",
+        "required": false,
+        "maxItems": 16,
+        "description": "Rules {id?:string, key?:name, keys?:name[], debounceMs?:0..5000, maxPerSec?:1..10, do:action|action[]}."
+      },
+      "timers": {
+        "type": "array",
+        "phase": "literal",
+        "required": false,
+        "maxItems": 8,
+        "description": "Rules {id:unique name, intervalMs:50..60000, when?:string|boolean, persist?:onPause|never|always, do:action|action[]}."
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": false,
+    "description": "At most one root declaration before visual nodes. onMount accepts action(s); watches (max 16) use {key or keys, id?, debounceMs?:0..5000, maxPerSec?:1..10, do}; timers (max 8) use {id, intervalMs:50..60000, when?, persist?:onPause|never|always, do}."
+  },
   "each": {
     "props": {
       "in": {

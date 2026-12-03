@@ -321,7 +321,7 @@ def valid_activity_state(value):
     return True
 
 
-META = {"protocol", "state", "computed"}
+META = {"protocol", "state", "computed", "lifecycle"}
 UNSAFE = {"__proto__", "constructor", "prototype"}
 RESERVED = UNSAFE | {"pi", "PI", "e", "$value", "$index"}
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
@@ -336,7 +336,7 @@ def detect_protocol_version(nodes):
         props = node.get("props", {})
         kind = node.get("type")
         if (
-            kind in ("state", "computed", "each", "group", "sandbox-app")
+            kind in ("state", "computed", "lifecycle", "each", "group", "sandbox-app")
             or kind == "protocol"
             and props.get("version") == 2
             or "when" in node

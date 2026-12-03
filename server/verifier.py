@@ -162,7 +162,7 @@ def classify_nodes(nodes):
             has_v2_protocol = True
             continue
         if (
-            kind in ("state", "computed", "each", "group")
+            kind in ("state", "computed", "lifecycle", "each", "group")
             or "when" in node
             or "when" in props
             or "on" in props
@@ -182,12 +182,13 @@ def classify_nodes(nodes):
     return tier, has_dsl_dynamic, has_sandbox
 
 
-def _static_check(nodes):
+def _static_check(nodes, allowed_tools):
     blocking = []
     warnings = []
     v2 = store.detect_protocol_version(nodes) == 2
     seen_visual = set()
     visual_started = False
+    lifecycle_seen = False
 
     for idx, node in enumerate(nodes or ()):
         if not isinstance(node, dict):
@@ -227,6 +228,23 @@ def _static_check(nodes):
             continue
 
         if kind in store.META:
+            if kind == "lifecycle":
+                from .generation import lifecycle_error
+
+                if lifecycle_seen:
+                    field = "type"
+                elif node.get("parent") != "root":
+                    field = "parent"
+                elif "when" in node:
+                    field = "when"
+                else:
+                    field = lifecycle_error(node.get("props"), store.state_key_sets(nodes), allowed_tools)
+                if field:
+                    blocking.append({
+                        "nodeId": ident, "field": field, "stage": "static",
+                        "message": f"lifecycle 的 {field} 无效或重复。",
+                    })
+                lifecycle_seen = True
             if visual_started or parent != "root":
                 blocking.append(
                     {
@@ -520,7 +538,10 @@ def verify_nodes(
         if reason not in skip_reasons:
             skip_reasons.append(reason)
 
-    static_blocking, static_warnings = _static_check(node_list)
+    tools_list = list(allowed_tools) if allowed_tools is not None else []
+    if tier and allowed_tools is None:
+        tools_list = default_allowed_tools()
+    static_blocking, static_warnings = _static_check(node_list, tools_list)
     blocking.extend(static_blocking)
     warnings.extend(static_warnings)
     if static_blocking:
@@ -531,11 +552,6 @@ def verify_nodes(
     if tier == 0:
         add_skip("static_v1")
     else:
-        tools_list = (
-            list(allowed_tools)
-            if allowed_tools is not None
-            else default_allowed_tools()
-        )
         if has_sandbox and has_dsl_dynamic:
             mode = "both"
         elif has_sandbox:
@@ -547,7 +563,13 @@ def verify_nodes(
             node_cmd,
             {
                 "mode": mode,
-                "nodes": node_list,
+                # Lifecycle handlers are verified statically. Preserve their v2
+                # marker without exposing automatic events to the smoke runner.
+                "nodes": [
+                    {**node, "type": "protocol", "props": {"version": 2}}
+                    if node.get("type") == "lifecycle" else node
+                    for node in node_list
+                ],
                 "allowedTools": tools_list,
             },
             use_daemon=use_daemon,
