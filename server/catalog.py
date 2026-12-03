@@ -2,6 +2,8 @@ import json
 import re
 from pathlib import Path
 
+from .recipes import lookup_guidance, select_guidance
+
 HERE = Path(__file__).parent
 BASE = json.loads((HERE / "components.json").read_text(encoding="utf-8"))
 REFERENCE = json.loads((HERE / "reference.json").read_text(encoding="utf-8"))
@@ -33,6 +35,7 @@ FOCUSED = json.loads((HERE / "schema.json").read_text(encoding="utf-8"))
 SCHEMA = {name: {"legacy": True} for name in COMPONENTS}
 SCHEMA.update(FOCUSED)
 GROUPS["dynamic"] = ["protocol", "state", "computed", "group", "each"]
+GROUPS["sandbox"] = ["sandbox-app"]
 DYNAMIC = """Declare root protocol, state and computed before visual nodes. Example (NDJSON):
 {"id":"p","parent":"root","type":"protocol","props":{"version":2}}
 {"id":"s","parent":"root","type":"state","props":{"values":{"edit":false,"rows":[{"id":"a","name":"A"}]}}}
@@ -61,6 +64,10 @@ ROUTES = [
     (
         r"动态列表|筛选|监控|增删|表单|联动|实验|记录|对比|沙盘|试射|模拟|仿真|调试|筹备|计算器|交互|复习卡|crud|dynamic list|filter|monitor|\bforms?\b|simulat|workbench|sandbox",
         "dynamic",
+    ),
+    (
+        r"\bcanvas\b|画布|弹性碰撞|碰撞|粒子|小游戏|迷你游戏|涂鸦|自由绘制|手绘板|画板|webgl|物理引擎|游戏循环|弹球|沙箱|sandbox-app|\bmini[- ]?game\b|\bcollision\b|\bparticle\b|\bfreehand\b|\bdrawing board\b|\b2d physics\b",
+        "sandbox",
     ),
     (r"\bsvg\b|矢量|插画|插图|示意图|画一|画个|画张|手绘|绘制|贺卡|生日礼物|illustration|vector drawing", "svg vector"),
     (r"测验|出.{0,3}题|选择题|quiz|trivia|flash.?card|记忆卡|抽认卡", "quiz flashcard"),
@@ -133,14 +140,92 @@ def expand(requested):
     found = []
     for item in requested[:10]:
         if isinstance(item, str):
-            found.extend(GROUPS.get(item, [item] if item in COMPONENTS else []))
+            key = item.strip()
+            if key in GROUPS:
+                found.extend(GROUPS[key])
+            elif key in COMPONENTS:
+                found.append(key)
+            elif lookup_guidance(key):
+                found.append(key)
     return list(dict.fromkeys(found))[:75]
 
 
-def instructions(names, final=False):
+def lookup(names):
+    """Resolve component families, component names, sandbox docs, guides, and recipes."""
+    if isinstance(names, str):
+        items = [names]
+    elif isinstance(names, (list, tuple, set)):
+        items = [x for x in names if isinstance(x, str)]
+    else:
+        return ""
+    sections = []
+    comp_names = []
+    include_dynamic = False
+    include_sandbox = False
+    seen_guidance = set()
+    for raw in items[:10]:
+        key = raw.strip()
+        if not key:
+            continue
+        if key == "sandbox":
+            comp_names.extend(GROUPS["sandbox"])
+            include_sandbox = True
+            continue
+        if key == "dynamic":
+            comp_names.extend(GROUPS["dynamic"])
+            include_dynamic = True
+            continue
+        if key in GROUPS:
+            comp_names.extend(GROUPS[key])
+            continue
+        if key in COMPONENTS:
+            comp_names.append(key)
+            if key in GROUPS["dynamic"]:
+                include_dynamic = True
+            if key == "sandbox-app":
+                include_sandbox = True
+            continue
+        guidance = lookup_guidance(key)
+        if guidance and key not in seen_guidance:
+            seen_guidance.add(key)
+            sections.append(guidance)
+    if comp_names:
+        docs = "\n".join(
+            f"{name}: {COMPONENTS[name]}"
+            for name in dict.fromkeys(comp_names)
+            if name in COMPONENTS
+        )
+        if docs:
+            sections.insert(0, docs)
+    if include_dynamic:
+        sections.append(DYNAMIC)
+    if include_sandbox:
+        sb = lookup_guidance("sandbox")
+        if sb:
+            sections.append(sb)
+    return "\n\n".join(sections)
+
+
+def instructions(names, final=False, prompt=None):
     selected = sorted(CORE)
+    guidance_blocks = []
+    seen_guidance = set()
+    has_sandbox = False
     for name in names:
-        selected.extend(GROUPS["dynamic"] if name == "dynamic" else [name])
+        if name == "dynamic":
+            selected.extend(GROUPS["dynamic"])
+        elif name == "sandbox":
+            selected.extend(GROUPS["sandbox"])
+            has_sandbox = True
+        elif name in COMPONENTS:
+            selected.append(name)
+            if name == "sandbox-app":
+                has_sandbox = True
+        else:
+            text = lookup_guidance(name)
+            if text and name not in seen_guidance:
+                seen_guidance.add(name)
+                guidance_blocks.append(text)
     docs = "\n".join(
         f"{name}: {COMPONENTS[name]}"
         for name in dict.fromkeys(selected)
@@ -148,5 +233,16 @@ def instructions(names, final=False):
     )
     if "dynamic" in names or any(n in GROUPS["dynamic"] for n in names):
         docs += "\n" + DYNAMIC
+    if has_sandbox:
+        sb = lookup_guidance("sandbox")
+        if sb:
+            docs += "\n" + sb
+    extra = ""
+    if guidance_blocks:
+        extra += "\n\n" + "\n\n".join(guidance_blocks)
+    if isinstance(prompt, str) and prompt.strip():
+        routed = select_guidance(prompt)
+        if routed and routed not in extra:
+            extra += "\n\n" + routed
     end = "\nUse the supplied schemas now; emit the answer directly." if final else ""
-    return PROTOCOL + ("\nSelected component schemas:\n" + docs if docs else "") + end
+    return PROTOCOL + ("\nSelected component schemas:\n" + docs if docs else "") + extra + end

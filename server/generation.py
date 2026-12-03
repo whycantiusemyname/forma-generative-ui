@@ -4,7 +4,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import catalog, providers, store, web_search
+from . import catalog, providers, store, verifier, web_search
 from .preview import preview_record
 from .reading import description
 from .sandbox_contract import SANDBOX_MAX_PROPS_BYTES
@@ -138,7 +138,7 @@ def summarize_v2(nodes, saved, budget):
 
 
 def context_for(chat, mid):
-    history = [m for m in store.chat_detail(chat)["messages"] if m["id"] != mid][-12:]
+    history = store.recent_messages(chat, exclude_mid=mid, limit=12)
     for message in history:
         if "displayNodes" in message:
             message["nodes"] = message["displayNodes"]
@@ -835,8 +835,29 @@ def generate(
         note("node", kind)
         return "node", {"node": node}
 
+    verify_report = None
+
+    def trigger_repair(diagnostics, retry_fn, label="根据校验诊断自动修复"):
+        nonlocal finished, ignored, intro, repaired, verify_report
+        repaired = True
+        verify_report = None
+        failed_meta_kinds.clear()
+        accepted_meta_kinds.clear()
+        note("repair", label)
+        finished, ignored, intro = False, 0, ""
+        nodes.clear()
+        parents.clear()
+        parents["root"] = 0
+        declared.clear()
+        meta_ids.clear()
+        dynamic_ancestors.clear()
+        new_rev = store.reset_reply_for_repair(mid, events)
+        emit("repair", {"event": events[-1], "revision": new_rev})
+        emit("linked", {"text": intro, "nodes": [], "state": {}, "revision": new_rev})
+        yield from retry_fn(build_repair_feedback(diagnostics))
+
     def rounds():
-        nonlocal finished, ignored, intro, repaired
+        nonlocal finished, ignored, intro, repaired, verify_report
         retry = yield from (
             model_records(
                 chat, mid, cancel, api, effort, web_mode, attachments=attachments
@@ -853,21 +874,16 @@ def generate(
             and diagnostics
             and callable(retry)
         ):
-            repaired = True
-            failed_meta_kinds.clear()
-            accepted_meta_kinds.clear()
-            note("repair", "根据校验诊断自动修复")
-            finished, ignored, intro = False, 0, ""
-            nodes.clear()
-            parents.clear()
-            parents["root"] = 0
-            declared.clear()
-            meta_ids.clear()
-            dynamic_ancestors.clear()
-            new_rev = store.reset_reply_for_repair(mid, events)
-            emit("repair", {"event": events[-1], "revision": new_rev})
-            emit("linked", {"text": intro, "nodes": [], "state": {}, "revision": new_rev})
-            yield from retry(build_repair_feedback(diagnostics))
+            yield from trigger_repair(diagnostics, retry)
+            return
+        if finished and not cancel.is_set() and nodes and len(parents) > 1:
+            report = verifier.verify_nodes(nodes, revision=store.get_revision(mid))
+            if report["blocking"] and not repaired and callable(retry):
+                yield from trigger_repair(
+                    report["blocking"][:8], retry, label="根据运行校验自动修复"
+                )
+            else:
+                verify_report = report
 
     repaired = False
     note("start", "请求模型", model=api.model, webMode=web_mode)
@@ -924,6 +940,16 @@ def generate(
             elif kind == "lookup":
                 note("lookup", "读取组件说明 · " + value)
                 emit("lookup", {"event": events[-1]})
+        if (
+            finished
+            and not cancel.is_set()
+            and nodes
+            and len(parents) > 1
+            and verify_report is None
+        ):
+            verify_report = verifier.verify_nodes(
+                nodes, revision=store.get_revision(mid)
+            )
         if cancel.is_set():
             status = "stopped"
         elif not finished:
@@ -942,6 +968,17 @@ def generate(
                 if isinstance(exc, RuntimeError)
                 else "生成连接中断，可以重试。"
             )
+    if verify_report is not None:
+        note(
+            "verify",
+            f"Tier {verify_report['tier']} 校验{'通过' if verify_report['ok'] else '未通过'}",
+            tier=verify_report["tier"],
+            ok=verify_report["ok"],
+            durationMs=verify_report["durationMs"],
+            blockingCount=len(verify_report["blocking"]),
+            warningCount=len(verify_report["warnings"]),
+        )
+        emit("verify", {"report": verify_report, "event": events[-1]})
     if nodes:
         note("fallback", "生成文字版")
         emit("fallback", {"text": description(nodes), "event": events[-1]})
@@ -954,7 +991,7 @@ def generate(
             "error": "生成失败",
         }[status],
     )
-    store.save_reply(mid, intro, nodes, events, status, error)
+    store.save_reply(mid, intro, nodes, events, status, error, verify=verify_report)
     emit(
         "finish",
         {
@@ -962,5 +999,6 @@ def generate(
             "error": error,
             "events": events,
             "revision": store.get_revision(mid),
+            "verify": verify_report,
         },
     )

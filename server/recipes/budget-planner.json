@@ -1,0 +1,405 @@
+{
+  "id": "budget-planner",
+  "title": "出行与活动预算规划器",
+  "track": "dsl-v2",
+  "keywords": [
+    "预算",
+    "预算规划",
+    "费用",
+    "开销",
+    "人均",
+    "超支",
+    "预算上限",
+    "旅行预算",
+    "活动预算",
+    "分摊",
+    "记账",
+    "budget",
+    "budget planner",
+    "expense",
+    "per-person",
+    "over-budget",
+    "cost split",
+    "trip budget",
+    "event budget"
+  ],
+  "secondaryKeywords": [
+    "筹备",
+    "出行",
+    "活动",
+    "行程",
+    "金额",
+    "合计",
+    "trip",
+    "event",
+    "planner",
+    "spending",
+    "total"
+  ],
+  "summary": "DSL v2 出行/活动预算规划器：支持费用条目增删、同行人数与预算上限调节，实时派生总额与人均费用，并用 when 条件控制超支告警显隐。",
+  "tips": [
+    "总支出 totalCost、人均 perPerson、差额 remaining 与超支布尔值 isOverBudget 全部在根级 computed 中通过 sum() 派生。",
+    "超支告警 callout 使用顶层 when:'{{isOverBudget}}' 与 tone:'rose'，删除超支项后自动消失。",
+    "新增费用项前用 if 校验 trim(draftTitle) !== '' && draftAmount > 0，并通过 uid('b') 生成稳定条目 ID。"
+  ],
+  "nodes": [
+    {
+      "id": "proto",
+      "parent": "root",
+      "type": "protocol",
+      "props": {
+        "version": 2
+      }
+    },
+    {
+      "id": "st",
+      "parent": "root",
+      "type": "state",
+      "props": {
+        "values": {
+          "people": 4,
+          "budgetCap": 3000,
+          "draftTitle": "",
+          "draftAmount": 0,
+          "items": [
+            { "id": "b1", "title": "高铁往返车票", "amount": 1200 },
+            { "id": "b2", "title": "精品民宿两晚", "amount": 1100 },
+            { "id": "b3", "title": "团队餐饮预算", "amount": 400 }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cmp",
+      "parent": "root",
+      "type": "computed",
+      "props": {
+        "items": [
+          { "name": "itemCount", "expr": "{{len(items)}}" },
+          { "name": "totalCost", "expr": "{{sum(items, it => it.amount)}}" },
+          { "name": "perPerson", "expr": "{{people > 0 ? round((totalCost / people) * 100) / 100 : 0}}" },
+          { "name": "remaining", "expr": "{{budgetCap - totalCost}}" },
+          { "name": "isOverBudget", "expr": "{{totalCost > budgetCap}}" },
+          { "name": "overAmount", "expr": "{{max(0, totalCost - budgetCap)}}" }
+        ]
+      }
+    },
+    {
+      "id": "planner_card",
+      "parent": "root",
+      "type": "card",
+      "props": {
+        "title": "团队出行预算规划器",
+        "subtitle": "{{people}} 人同行 · 预算上限 ¥{{budgetCap}} · 共 {{itemCount}} 项"
+      }
+    },
+    {
+      "id": "stats_grid",
+      "parent": "planner_card",
+      "type": "grid",
+      "props": {
+        "columns": 3,
+        "gap": "sm"
+      }
+    },
+    {
+      "id": "stat_total",
+      "parent": "stats_grid",
+      "type": "stat",
+      "props": {
+        "label": "当前总支出",
+        "value": "¥{{totalCost}}",
+        "tone": "{{isOverBudget ? 'rose' : 'blue'}}"
+      }
+    },
+    {
+      "id": "stat_per_person",
+      "parent": "stats_grid",
+      "type": "stat",
+      "props": {
+        "label": "人均分摊",
+        "value": "¥{{fixed(perPerson, 2)}}",
+        "tone": "teal"
+      }
+    },
+    {
+      "id": "stat_balance",
+      "parent": "stats_grid",
+      "type": "stat",
+      "props": {
+        "label": "{{isOverBudget ? '超出预算' : '剩余额度'}}",
+        "value": "¥{{isOverBudget ? overAmount : remaining}}",
+        "tone": "{{isOverBudget ? 'rose' : 'green'}}"
+      }
+    },
+    {
+      "id": "over_budget_warn",
+      "parent": "planner_card",
+      "type": "callout",
+      "when": "{{isOverBudget}}",
+      "props": {
+        "title": "预算已超支",
+        "text": "当前总支出 ¥{{totalCost}} 超出预算上限 ¥{{budgetCap}} 共 ¥{{overAmount}}，请精简项目或提高预算。",
+        "tone": "rose"
+      }
+    },
+    {
+      "id": "params_row",
+      "parent": "planner_card",
+      "type": "row",
+      "props": {
+        "gap": "md",
+        "align": "center"
+      }
+    },
+    {
+      "id": "people_input",
+      "parent": "params_row",
+      "type": "number",
+      "props": {
+        "label": "同行人数",
+        "min": 1,
+        "max": 50,
+        "step": 1,
+        "unit": "人",
+        "value": "{{people}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "people",
+            "value": "{{max(1, round(number($value, 1)))}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "cap_input",
+      "parent": "params_row",
+      "type": "number",
+      "props": {
+        "label": "预算上限",
+        "min": 100,
+        "max": 100000,
+        "step": 100,
+        "unit": "元",
+        "value": "{{budgetCap}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "budgetCap",
+            "value": "{{max(0, number($value, 0))}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "add_row",
+      "parent": "planner_card",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "item_title_input",
+      "parent": "add_row",
+      "type": "input",
+      "props": {
+        "label": "支出项目",
+        "placeholder": "如：包车与门票",
+        "value": "{{draftTitle}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "draftTitle",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "item_amount_input",
+      "parent": "add_row",
+      "type": "number",
+      "props": {
+        "label": "金额",
+        "min": 0,
+        "max": 100000,
+        "step": 50,
+        "unit": "元",
+        "value": "{{draftAmount}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "draftAmount",
+            "value": "{{max(0, number($value, 0))}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "add_item_btn",
+      "parent": "add_row",
+      "type": "button",
+      "props": {
+        "label": "添加支出",
+        "icon": "plus",
+        "variant": "solid",
+        "tone": "blue",
+        "on": {
+          "click": {
+            "op": "if",
+            "test": "{{trim(draftTitle) !== '' && draftAmount > 0}}",
+            "then": [
+              {
+                "op": "push",
+                "target": "items",
+                "item": {
+                  "id": "{{uid('b')}}",
+                  "title": "{{trim(draftTitle)}}",
+                  "amount": "{{draftAmount}}"
+                }
+              },
+              { "op": "set", "target": "draftTitle", "value": "" },
+              { "op": "set", "target": "draftAmount", "value": 0 }
+            ],
+            "else": {
+              "op": "toast",
+              "text": "请填写项目名称和正数金额"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "items_stack",
+      "parent": "planner_card",
+      "type": "stack",
+      "props": {
+        "gap": "xs"
+      }
+    },
+    {
+      "id": "items_loop",
+      "parent": "items_stack",
+      "type": "each",
+      "props": {
+        "in": "{{items}}",
+        "as": "item",
+        "key": "{{item.id}}",
+        "source": "items"
+      }
+    },
+    {
+      "id": "item_row",
+      "parent": "items_loop",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "item_label",
+      "parent": "item_row",
+      "type": "text",
+      "props": {
+        "text": "{{item.title}} · ¥{{item.amount}}"
+      }
+    },
+    {
+      "id": "remove_item_btn",
+      "parent": "item_row",
+      "type": "button",
+      "props": {
+        "label": "删除",
+        "icon": "trash",
+        "variant": "ghost",
+        "tone": "rose",
+        "on": {
+          "click": {
+            "op": "remove",
+            "target": "items",
+            "byId": "{{item.id}}"
+          }
+        }
+      }
+    }
+  ],
+  "assertions": {
+    "initialState": {},
+    "initialExpected": {
+      "computed": {
+        "itemCount": 3,
+        "totalCost": 2700,
+        "perPerson": 675,
+        "isOverBudget": false
+      },
+      "hiddenNodeIds": ["over_budget_warn"]
+    },
+    "steps": [
+      {
+        "name": "enter_over_budget_title",
+        "templateId": "item_title_input",
+        "keyChain": [],
+        "event": "change",
+        "value": "景区包车与门票",
+        "expect": { "ok": true, "state": { "draftTitle": "景区包车与门票" } }
+      },
+      {
+        "name": "enter_over_budget_amount",
+        "templateId": "item_amount_input",
+        "keyChain": [],
+        "event": "change",
+        "value": 900,
+        "expect": { "ok": true, "state": { "draftAmount": 900 } }
+      },
+      {
+        "name": "add_over_budget_item",
+        "templateId": "add_item_btn",
+        "keyChain": [],
+        "event": "click",
+        "expect": {
+          "ok": true,
+          "computed": {
+            "itemCount": 4,
+            "totalCost": 3600,
+            "perPerson": 900,
+            "isOverBudget": true,
+            "overAmount": 600
+          },
+          "visibleNodeIds": ["over_budget_warn"],
+          "lastRow": {
+            "array": "items",
+            "idPrefix": "b-",
+            "fields": { "title": "景区包车与门票", "amount": 900 }
+          }
+        }
+      },
+      {
+        "name": "remove_over_budget_item",
+        "templateId": "remove_item_btn",
+        "keyChain": ["$lastAddedId:items"],
+        "event": "click",
+        "expect": {
+          "ok": true,
+          "computed": {
+            "itemCount": 3,
+            "totalCost": 2700,
+            "perPerson": 675,
+            "isOverBudget": false
+          },
+          "hiddenNodeIds": ["over_budget_warn"]
+        }
+      }
+    ],
+    "expected": {
+      "overBudgetTotal": 3600,
+      "overBudgetPerPerson": 900,
+      "restoredTotal": 2700,
+      "restoredPerPerson": 675,
+      "warningHiddenAfterRemove": true
+    }
+  }
+}

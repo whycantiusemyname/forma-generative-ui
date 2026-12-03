@@ -1,0 +1,311 @@
+{
+  "id": "study-cards",
+  "title": "交互式记忆闪卡复习器",
+  "track": "dsl-v2",
+  "keywords": [
+    "记忆卡",
+    "复习卡",
+    "闪卡",
+    "抽认卡",
+    "背单词",
+    "翻转",
+    "已掌握",
+    "学习卡",
+    "flashcard",
+    "flashcards",
+    "study card",
+    "study cards",
+    "spaced repetition",
+    "anki",
+    "flip card"
+  ],
+  "secondaryKeywords": [
+    "复习",
+    "学习",
+    "记忆",
+    "卡片",
+    "掌握进度",
+    "study",
+    "deck",
+    "review",
+    "mastered",
+    "quiz"
+  ],
+  "summary": "DSL v2 交互式闪卡卡组：支持正反面翻转切换、标记当前卡已掌握并自动推进至下一张，且切卡时自动重置回正面。",
+  "tips": [
+    "在 state 中维护 index、flipped 与 cards 数组（每张卡带唯一 id 与 mastered 布尔值），在 computed 中派生 masteredCount、progressPct、currentCard 与 nextIndex。",
+    "点击“标记已掌握并下一张”时在同一动作数组中顺序执行：update(cards, byId) -> set(index, nextIndex) -> set(flipped, false)。",
+    "通过 when:'{{!flipped}}' 与 when:'{{flipped}}' 清晰切换正反面，使用 progress 与 tone:'green' 直观反馈掌握进度。"
+  ],
+  "nodes": [
+    {
+      "id": "proto",
+      "parent": "root",
+      "type": "protocol",
+      "props": {
+        "version": 2
+      }
+    },
+    {
+      "id": "st",
+      "parent": "root",
+      "type": "state",
+      "props": {
+        "values": {
+          "index": 0,
+          "flipped": false,
+          "cards": [
+            {
+              "id": "c1",
+              "term": "闭包 (Closure)",
+              "answer": "函数与其词法环境的组合，可捕获外部作用域变量。",
+              "mastered": false
+            },
+            {
+              "id": "c2",
+              "term": "幂等性 (Idempotency)",
+              "answer": "同一请求执行一次与多次产生的系统最终状态一致。",
+              "mastered": false
+            },
+            {
+              "id": "c3",
+              "term": "乐观锁 (Optimistic Lock)",
+              "answer": "通过版本号校验写入冲突，冲突时返回 409 拒绝覆盖。",
+              "mastered": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cmp",
+      "parent": "root",
+      "type": "computed",
+      "props": {
+        "items": [
+          { "name": "totalCards", "expr": "{{len(cards)}}" },
+          { "name": "masteredCount", "expr": "{{count(cards, c => c.mastered)}}" },
+          { "name": "progressPct", "expr": "{{totalCards > 0 ? round(masteredCount * 100 / totalCards) : 0}}" },
+          { "name": "safeIndex", "expr": "{{totalCards > 0 ? clamp(index, 0, totalCards - 1) : 0}}" },
+          { "name": "currentCard", "expr": "{{at(cards, safeIndex)}}" },
+          { "name": "nextIndex", "expr": "{{totalCards > 0 ? (safeIndex + 1) % totalCards : 0}}" },
+          { "name": "prevIndex", "expr": "{{totalCards > 0 ? (safeIndex + totalCards - 1) % totalCards : 0}}" }
+        ]
+      }
+    },
+    {
+      "id": "deck_card",
+      "parent": "root",
+      "type": "card",
+      "props": {
+        "title": "核心概念记忆闪卡",
+        "subtitle": "第 {{safeIndex + 1}} / {{totalCards}} 张 · 已掌握 {{masteredCount}} 张 ({{progressPct}}%)"
+      }
+    },
+    {
+      "id": "deck_progress",
+      "parent": "deck_card",
+      "type": "progress",
+      "props": {
+        "label": "掌握进度",
+        "value": "{{masteredCount}}",
+        "max": "{{totalCards}}",
+        "unit": "张",
+        "tone": "green"
+      }
+    },
+    {
+      "id": "card_surface",
+      "parent": "deck_card",
+      "type": "card",
+      "props": {
+        "variant": "tinted",
+        "tone": "{{currentCard.mastered ? 'green' : 'violet'}}",
+        "title": "{{flipped ? '答案解析' : '概念提问'}}",
+        "subtitle": "{{currentCard.mastered ? '已掌握' : '待复习'}}"
+      }
+    },
+    {
+      "id": "front_heading",
+      "parent": "card_surface",
+      "type": "heading",
+      "when": "{{!flipped}}",
+      "props": {
+        "level": 3,
+        "text": "{{currentCard.term}}"
+      }
+    },
+    {
+      "id": "back_text",
+      "parent": "card_surface",
+      "type": "text",
+      "when": "{{flipped}}",
+      "props": {
+        "text": "{{currentCard.answer}}"
+      }
+    },
+    {
+      "id": "flip_row",
+      "parent": "deck_card",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "flip_toggle",
+      "parent": "flip_row",
+      "type": "toggle",
+      "props": {
+        "label": "显示背面答案",
+        "value": "{{flipped}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "flipped",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "flip_btn",
+      "parent": "flip_row",
+      "type": "button",
+      "props": {
+        "label": "{{flipped ? '翻回正面' : '翻转卡片'}}",
+        "icon": "refresh",
+        "variant": "outline",
+        "on": {
+          "click": {
+            "op": "toggle",
+            "target": "flipped"
+          }
+        }
+      }
+    },
+    {
+      "id": "nav_row",
+      "parent": "deck_card",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "prev_btn",
+      "parent": "nav_row",
+      "type": "button",
+      "props": {
+        "label": "上一张",
+        "variant": "ghost",
+        "on": {
+          "click": [
+            { "op": "set", "target": "index", "value": "{{prevIndex}}" },
+            { "op": "set", "target": "flipped", "value": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "master_next_btn",
+      "parent": "nav_row",
+      "type": "button",
+      "props": {
+        "label": "标记已掌握并下一张",
+        "icon": "check",
+        "variant": "solid",
+        "tone": "green",
+        "on": {
+          "click": [
+            {
+              "op": "update",
+              "target": "cards",
+              "byId": "{{currentCard.id}}",
+              "patch": { "mastered": true }
+            },
+            { "op": "set", "target": "index", "value": "{{nextIndex}}" },
+            { "op": "set", "target": "flipped", "value": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "next_btn",
+      "parent": "nav_row",
+      "type": "button",
+      "props": {
+        "label": "跳过",
+        "variant": "outline",
+        "on": {
+          "click": [
+            { "op": "set", "target": "index", "value": "{{nextIndex}}" },
+            { "op": "set", "target": "flipped", "value": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reset_btn",
+      "parent": "nav_row",
+      "type": "button",
+      "props": {
+        "label": "重置进度",
+        "icon": "reset",
+        "variant": "ghost",
+        "on": {
+          "click": { "op": "reset" }
+        }
+      }
+    }
+  ],
+  "assertions": {
+    "initialState": {},
+    "initialExpected": {
+      "state": { "index": 0, "flipped": false },
+      "computed": { "masteredCount": 0, "progressPct": 0 },
+      "visibleNodeIds": ["front_heading"],
+      "hiddenNodeIds": ["back_text"]
+    },
+    "steps": [
+      {
+        "name": "flip_to_back",
+        "templateId": "flip_toggle",
+        "keyChain": [],
+        "event": "change",
+        "value": true,
+        "expect": {
+          "ok": true,
+          "state": { "flipped": true },
+          "visibleNodeIds": ["back_text"],
+          "hiddenNodeIds": ["front_heading"]
+        }
+      },
+      {
+        "name": "mark_mastered_and_advance",
+        "templateId": "master_next_btn",
+        "keyChain": [],
+        "event": "click",
+        "expect": {
+          "ok": true,
+          "state": { "index": 1, "flipped": false },
+          "computed": { "masteredCount": 1, "progressPct": 33 },
+          "visibleNodeIds": ["front_heading"],
+          "hiddenNodeIds": ["back_text"],
+          "rowChecks": [
+            { "array": "cards", "id": "c1", "fields": { "mastered": true } },
+            { "array": "cards", "id": "c2", "fields": { "mastered": false } },
+            { "array": "cards", "id": "c3", "fields": { "mastered": false } }
+          ]
+        }
+      }
+    ],
+    "expected": {
+      "masteredCount": 1,
+      "index": 1,
+      "flipped": false
+    }
+  }
+}

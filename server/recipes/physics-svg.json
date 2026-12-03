@@ -1,0 +1,425 @@
+{
+  "id": "physics-svg",
+  "title": "抛体运动参数化 SVG 实验室",
+  "track": "dsl-v2",
+  "keywords": [
+    "抛体",
+    "斜抛",
+    "平抛",
+    "射程",
+    "弹道",
+    "初速度",
+    "仰角",
+    "发射角",
+    "重力加速度",
+    "物理实验",
+    "试射",
+    "projectile",
+    "trajectory",
+    "ballistic",
+    "launch angle",
+    "parabola",
+    "physics svg"
+  ],
+  "secondaryKeywords": [
+    "物理",
+    "轨迹",
+    "飞行时间",
+    "最高点",
+    "矢量",
+    "svg",
+    "physics",
+    "velocity",
+    "gravity",
+    "range",
+    "experiment"
+  ],
+  "summary": "DSL v2 参数化抛体运动实验台：支持初速度 v0、仰角 angle、重力 g、时刻 t 滑块联动，实时派生射程/飞行时间/最大高度与坐标，并在暗色 SVG 轨迹图中展示与记录试射。",
+  "tips": [
+    "全部物理量（rad, vx, vy, flightTime, range, maxHeight, x, y）在根级 computed 中按依赖顺序声明。",
+    "SVG props.markup 采用暗色背景 #18181b、浅色网格线 #ffffff1f、浅色坐标标签 #e5e7eb 与高对比轨迹描边 #38bdf8。",
+    "试射记录按钮通过 push + uid('trial') 将当前参数与派生射程写入 trials 数组，用 each(key:'{{tr.id}}') 展示。"
+  ],
+  "nodes": [
+    {
+      "id": "proto",
+      "parent": "root",
+      "type": "protocol",
+      "props": {
+        "version": 2
+      }
+    },
+    {
+      "id": "st",
+      "parent": "root",
+      "type": "state",
+      "props": {
+        "values": {
+          "v0": 25,
+          "angle": 35,
+          "g": 9.8,
+          "t": 0.5,
+          "trials": []
+        }
+      }
+    },
+    {
+      "id": "cmp",
+      "parent": "root",
+      "type": "computed",
+      "props": {
+        "items": [
+          { "name": "rad", "expr": "{{angle * pi / 180}}" },
+          { "name": "vx", "expr": "{{v0 * cos(rad)}}" },
+          { "name": "vy", "expr": "{{v0 * sin(rad)}}" },
+          { "name": "flightTime", "expr": "{{2 * vy / g}}" },
+          { "name": "range", "expr": "{{vx * flightTime}}" },
+          { "name": "maxHeight", "expr": "{{(vy * vy) / (2 * g)}}" },
+          { "name": "clampedT", "expr": "{{clamp(t, 0, flightTime)}}" },
+          { "name": "x", "expr": "{{vx * clampedT}}" },
+          { "name": "y", "expr": "{{max(0, vy * clampedT - 0.5 * g * clampedT * clampedT)}}" },
+          { "name": "scaleX", "expr": "{{320 / max(range, 10)}}" },
+          { "name": "scaleY", "expr": "{{130 / max(maxHeight, 5)}}" },
+          { "name": "endX", "expr": "{{40 + range * scaleX}}" },
+          { "name": "peakX", "expr": "{{40 + (range / 2) * scaleX}}" },
+          { "name": "ctrlY", "expr": "{{180 - 2 * maxHeight * scaleY}}" },
+          { "name": "ballX", "expr": "{{40 + x * scaleX}}" },
+          { "name": "ballY", "expr": "{{180 - y * scaleY}}" },
+          { "name": "trialCount", "expr": "{{len(trials)}}" }
+        ]
+      }
+    },
+    {
+      "id": "lab_card",
+      "parent": "root",
+      "type": "card",
+      "props": {
+        "title": "斜抛运动参数化实验室",
+        "subtitle": "初速度 {{v0}} m/s · 仰角 {{angle}}° · g = {{g}} m/s²"
+      }
+    },
+    {
+      "id": "metrics_grid",
+      "parent": "lab_card",
+      "type": "grid",
+      "props": {
+        "columns": 4,
+        "gap": "sm"
+      }
+    },
+    {
+      "id": "stat_range",
+      "parent": "metrics_grid",
+      "type": "stat",
+      "props": {
+        "label": "水平射程 R",
+        "value": "{{fixed(range, 2)}}",
+        "unit": "m",
+        "tone": "blue"
+      }
+    },
+    {
+      "id": "stat_time",
+      "parent": "metrics_grid",
+      "type": "stat",
+      "props": {
+        "label": "飞行时间 T",
+        "value": "{{fixed(flightTime, 3)}}",
+        "unit": "s",
+        "tone": "teal"
+      }
+    },
+    {
+      "id": "stat_height",
+      "parent": "metrics_grid",
+      "type": "stat",
+      "props": {
+        "label": "最大高度 H",
+        "value": "{{fixed(maxHeight, 2)}}",
+        "unit": "m",
+        "tone": "violet"
+      }
+    },
+    {
+      "id": "stat_pos",
+      "parent": "metrics_grid",
+      "type": "stat",
+      "props": {
+        "label": "当前位置 (x, y)",
+        "value": "({{fixed(x, 1)}}, {{fixed(y, 1)}})",
+        "unit": "m",
+        "tone": "amber"
+      }
+    },
+    {
+      "id": "traj_svg",
+      "parent": "lab_card",
+      "type": "svg",
+      "props": {
+        "label": "抛体运动实时轨迹图",
+        "markup": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 210\"><rect width=\"400\" height=\"210\" rx=\"12\" fill=\"#18181b\"/><line x1=\"40\" y1=\"50\" x2=\"370\" y2=\"50\" stroke=\"#ffffff1f\" stroke-dasharray=\"4 4\"/><line x1=\"40\" y1=\"115\" x2=\"370\" y2=\"115\" stroke=\"#ffffff1f\" stroke-dasharray=\"4 4\"/><line x1=\"40\" y1=\"180\" x2=\"370\" y2=\"180\" stroke=\"#9ca3af\" stroke-width=\"1.5\"/><line x1=\"40\" y1=\"25\" x2=\"40\" y2=\"180\" stroke=\"#9ca3af\" stroke-width=\"1.5\"/><path d=\"M 40 180 Q {{fixed(peakX, 1)}} {{fixed(ctrlY, 1)}} {{fixed(endX, 1)}} 180\" fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"3\" stroke-linecap=\"round\"/><circle cx=\"{{fixed(ballX, 1)}}\" cy=\"{{fixed(ballY, 1)}}\" r=\"6\" fill=\"#fbbf24\" stroke=\"#18181b\" stroke-width=\"2\"/><text x=\"368\" y=\"198\" text-anchor=\"end\" fill=\"#e5e7eb\" font-size=\"11\">R = {{fixed(range, 2)}} m</text><text x=\"46\" y=\"36\" fill=\"#9ca3af\" font-size=\"11\">H = {{fixed(maxHeight, 2)}} m</text></svg>"
+      }
+    },
+    {
+      "id": "controls_grid",
+      "parent": "lab_card",
+      "type": "grid",
+      "props": {
+        "columns": 2,
+        "gap": "sm"
+      }
+    },
+    {
+      "id": "v0_slider",
+      "parent": "controls_grid",
+      "type": "slider",
+      "props": {
+        "label": "初速度 v0",
+        "min": 5,
+        "max": 60,
+        "step": 1,
+        "unit": "m/s",
+        "marks": [
+          { "value": 5, "label": "5" },
+          { "value": 30, "label": "30" },
+          { "value": 60, "label": "60" }
+        ],
+        "value": "{{v0}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "v0",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "angle_slider",
+      "parent": "controls_grid",
+      "type": "slider",
+      "props": {
+        "label": "发射仰角 θ",
+        "min": 5,
+        "max": 85,
+        "step": 1,
+        "unit": "°",
+        "marks": [
+          { "value": 15, "label": "15°" },
+          { "value": 45, "label": "45°" },
+          { "value": 75, "label": "75°" }
+        ],
+        "value": "{{angle}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "angle",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "g_slider",
+      "parent": "controls_grid",
+      "type": "slider",
+      "props": {
+        "label": "重力加速度 g",
+        "min": 1.6,
+        "max": 20,
+        "step": 0.2,
+        "unit": "m/s²",
+        "value": "{{g}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "g",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "t_slider",
+      "parent": "controls_grid",
+      "type": "slider",
+      "props": {
+        "label": "观测时刻 t",
+        "min": 0,
+        "max": 10,
+        "step": 0.05,
+        "unit": "s",
+        "value": "{{t}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "t",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "actions_row",
+      "parent": "lab_card",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "fire_btn",
+      "parent": "actions_row",
+      "type": "button",
+      "props": {
+        "label": "试射并记录",
+        "icon": "target",
+        "variant": "solid",
+        "tone": "violet",
+        "on": {
+          "click": {
+            "op": "push",
+            "target": "trials",
+            "item": {
+              "id": "{{uid('trial')}}",
+              "v0": "{{v0}}",
+              "angle": "{{angle}}",
+              "g": "{{g}}",
+              "range": "{{round(range * 100) / 100}}",
+              "flightTime": "{{round(flightTime * 1000) / 1000}}",
+              "maxHeight": "{{round(maxHeight * 100) / 100}}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "reset_btn",
+      "parent": "actions_row",
+      "type": "button",
+      "props": {
+        "label": "重置参数",
+        "icon": "reset",
+        "variant": "ghost",
+        "on": {
+          "click": {
+            "op": "reset"
+          }
+        }
+      }
+    },
+    {
+      "id": "trials_stack",
+      "parent": "lab_card",
+      "type": "stack",
+      "when": "{{trialCount > 0}}",
+      "props": {
+        "gap": "xs"
+      }
+    },
+    {
+      "id": "trials_heading",
+      "parent": "trials_stack",
+      "type": "heading",
+      "props": {
+        "level": 3,
+        "text": "试射记录（共 {{trialCount}} 次）"
+      }
+    },
+    {
+      "id": "trials_loop",
+      "parent": "trials_stack",
+      "type": "each",
+      "props": {
+        "in": "{{trials}}",
+        "as": "tr",
+        "key": "{{tr.id}}",
+        "source": "trials"
+      }
+    },
+    {
+      "id": "trial_row",
+      "parent": "trials_loop",
+      "type": "text",
+      "props": {
+        "text": "v0={{tr.v0}} m/s, θ={{tr.angle}}°, g={{tr.g}} -> 射程 {{tr.range}} m · 飞行 {{tr.flightTime}} s · 最高 {{tr.maxHeight}} m"
+      }
+    }
+  ],
+  "assertions": {
+    "initialState": {},
+    "steps": [
+      {
+        "name": "set_v0_20",
+        "templateId": "v0_slider",
+        "keyChain": [],
+        "event": "change",
+        "value": 20,
+        "expect": { "ok": true, "state": { "v0": 20 } }
+      },
+      {
+        "name": "set_angle_45",
+        "templateId": "angle_slider",
+        "keyChain": [],
+        "event": "change",
+        "value": 45,
+        "expect": { "ok": true, "state": { "angle": 45 } }
+      },
+      {
+        "name": "set_g_10",
+        "templateId": "g_slider",
+        "keyChain": [],
+        "event": "change",
+        "value": 10,
+        "expect": {
+          "ok": true,
+          "computedApprox": {
+            "range": { "value": 40.0, "tol": 0.02 },
+            "flightTime": { "value": 2.828, "tol": 0.02 },
+            "maxHeight": { "value": 10.0, "tol": 0.02 }
+          }
+        }
+      },
+      {
+        "name": "scrub_t_apex",
+        "templateId": "t_slider",
+        "keyChain": [],
+        "event": "change",
+        "value": 1.414,
+        "expect": {
+          "ok": true,
+          "computedApprox": {
+            "x": { "value": 20.0, "tol": 0.05 },
+            "y": { "value": 10.0, "tol": 0.05 }
+          }
+        }
+      },
+      {
+        "name": "fire_and_record_trial",
+        "templateId": "fire_btn",
+        "keyChain": [],
+        "event": "click",
+        "expect": {
+          "ok": true,
+          "computed": { "trialCount": 1 },
+          "lastRow": {
+            "array": "trials",
+            "idPrefix": "trial-",
+            "fields": { "v0": 20, "angle": 45, "g": 10 },
+            "approxFields": {
+              "range": { "value": 40.0, "tol": 0.02 },
+              "flightTime": { "value": 2.828, "tol": 0.02 },
+              "maxHeight": { "value": 10.0, "tol": 0.02 }
+            }
+          }
+        }
+      }
+    ],
+    "expected": {
+      "range": { "value": 40.0, "tol": 0.02 },
+      "flightTime": { "value": 2.828, "tol": 0.02 },
+      "trialCount": 1
+    }
+  }
+}

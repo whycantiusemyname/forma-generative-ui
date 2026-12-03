@@ -1,0 +1,333 @@
+{
+  "id": "tool-workbench",
+  "title": "本地工具调用工作台（单位换算 / 时区）",
+  "track": "dsl-v2",
+  "keywords": [
+    "单位换算",
+    "换算器",
+    "工具工作台",
+    "时区转换",
+    "本地工具",
+    "unit_convert",
+    "clock_convert",
+    "calltool",
+    "tool workbench",
+    "unit converter",
+    "unit conversion",
+    "timezone converter",
+    "host tool"
+  ],
+  "secondaryKeywords": [
+    "换算",
+    "单位",
+    "时区",
+    "工具",
+    "工作台",
+    "追问",
+    "convert",
+    "converter",
+    "workbench",
+    "clock"
+  ],
+  "summary": "DSL v2 本地工具工作台：声明可写 result/status/error 状态键，通过 callTool 调用 unit_convert 并支持紧接 send 追问，同时受过期调用链中止保护。",
+  "tips": [
+    "在 state.values 中显式声明 convertResult、convertStatus、convertError 作为 callTool 的 resultTarget/statusTarget/errorTarget，切勿指向未声明键或 computed 键。",
+    "callTool 后可串联 send 作为数组最后一步；当同一 slotId 被后发调用取代或上下文失效时，宿主会自动中止旧链并跳过过期 send。",
+    "通过 statusTarget 切换状态徽章与结果/错误面板的 when 可见性。"
+  ],
+  "nodes": [
+    {
+      "id": "proto",
+      "parent": "root",
+      "type": "protocol",
+      "props": {
+        "version": 2
+      }
+    },
+    {
+      "id": "st",
+      "parent": "root",
+      "type": "state",
+      "props": {
+        "values": {
+          "amount": 100,
+          "fromUnit": "km",
+          "toUnit": "m",
+          "convertResult": null,
+          "convertStatus": "idle",
+          "convertError": ""
+        }
+      }
+    },
+    {
+      "id": "cmp",
+      "parent": "root",
+      "type": "computed",
+      "props": {
+        "items": [
+          { "name": "hasResult", "expr": "{{convertStatus === 'success' && convertResult != null}}" },
+          { "name": "hasError", "expr": "{{convertStatus === 'error' && convertError !== ''}}" },
+          {
+            "name": "resultSummary",
+            "expr": "{{hasResult ? (amount + ' ' + fromUnit + ' = ' + fixed(convertResult.value, 2) + ' ' + convertResult.unit) : '尚未执行换算'}}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "wb_card",
+      "parent": "root",
+      "type": "card",
+      "props": {
+        "title": "单位换算工具工作台",
+        "subtitle": "调用宿主注册的 unit_convert 工具，支持换算后一键追问"
+      }
+    },
+    {
+      "id": "input_row",
+      "parent": "wb_card",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "amount_input",
+      "parent": "input_row",
+      "type": "number",
+      "props": {
+        "label": "待换算数值",
+        "min": -1000000,
+        "max": 1000000,
+        "step": 1,
+        "value": "{{amount}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "amount",
+            "value": "{{number($value, 0)}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "from_select",
+      "parent": "input_row",
+      "type": "select",
+      "props": {
+        "label": "原单位",
+        "options": ["m", "km", "cm", "mm", "ft", "in", "kg", "g", "lb", "C", "F", "K"],
+        "value": "{{fromUnit}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "fromUnit",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "to_select",
+      "parent": "input_row",
+      "type": "select",
+      "props": {
+        "label": "目标单位",
+        "options": ["m", "km", "cm", "mm", "ft", "in", "kg", "g", "lb", "C", "F", "K"],
+        "value": "{{toUnit}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "toUnit",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "btn_row",
+      "parent": "wb_card",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "convert_btn",
+      "parent": "btn_row",
+      "type": "button",
+      "props": {
+        "label": "立即换算",
+        "icon": "calculator",
+        "variant": "solid",
+        "tone": "blue",
+        "on": {
+          "click": {
+            "op": "callTool",
+            "tool": "unit_convert",
+            "slotId": "unit_slot",
+            "args": {
+              "value": "{{amount}}",
+              "from": "{{fromUnit}}",
+              "to": "{{toUnit}}"
+            },
+            "resultTarget": "convertResult",
+            "statusTarget": "convertStatus",
+            "errorTarget": "convertError"
+          }
+        }
+      }
+    },
+    {
+      "id": "convert_and_send_btn",
+      "parent": "btn_row",
+      "type": "button",
+      "props": {
+        "label": "换算并追问",
+        "icon": "send",
+        "variant": "outline",
+        "tone": "violet",
+        "on": {
+          "click": [
+            {
+              "op": "callTool",
+              "tool": "unit_convert",
+              "slotId": "unit_slot",
+              "args": {
+                "value": "{{amount}}",
+                "from": "{{fromUnit}}",
+                "to": "{{toUnit}}"
+              },
+              "resultTarget": "convertResult",
+              "statusTarget": "convertStatus",
+              "errorTarget": "convertError"
+            },
+            {
+              "op": "send",
+              "message": "请解释 {{amount}} {{fromUnit}} 换算为 {{toUnit}} 的应用场景。"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reset_btn",
+      "parent": "btn_row",
+      "type": "button",
+      "props": {
+        "label": "重置",
+        "icon": "reset",
+        "variant": "ghost",
+        "on": {
+          "click": { "op": "reset" }
+        }
+      }
+    },
+    {
+      "id": "status_badge",
+      "parent": "wb_card",
+      "type": "badge",
+      "props": {
+        "text": "工具状态：{{convertStatus}}",
+        "tone": "{{convertStatus === 'success' ? 'green' : (convertStatus === 'error' ? 'rose' : 'blue')}}",
+        "pill": true
+      }
+    },
+    {
+      "id": "result_stat",
+      "parent": "wb_card",
+      "type": "stat",
+      "when": "{{hasResult}}",
+      "props": {
+        "label": "换算结果",
+        "value": "{{resultSummary}}",
+        "tone": "green"
+      }
+    },
+    {
+      "id": "error_callout",
+      "parent": "wb_card",
+      "type": "callout",
+      "when": "{{hasError}}",
+      "props": {
+        "title": "工具执行失败",
+        "text": "{{convertError}}",
+        "tone": "rose"
+      }
+    }
+  ],
+  "assertions": {
+    "initialState": {},
+    "requiredRegisteredTools": ["unit_convert"],
+    "requiredWritableTargets": ["convertResult", "convertStatus", "convertError"],
+    "steps": [
+      {
+        "name": "set_celsius_input",
+        "templateId": "amount_input",
+        "keyChain": [],
+        "event": "change",
+        "value": 25,
+        "expect": { "ok": true, "state": { "amount": 25 } }
+      },
+      {
+        "name": "set_from_C",
+        "templateId": "from_select",
+        "keyChain": [],
+        "event": "change",
+        "value": "C",
+        "expect": { "ok": true, "state": { "fromUnit": "C" } }
+      },
+      {
+        "name": "set_to_F",
+        "templateId": "to_select",
+        "keyChain": [],
+        "event": "change",
+        "value": "F",
+        "expect": { "ok": true, "state": { "toUnit": "F" } }
+      },
+      {
+        "name": "normal_call_tool_write",
+        "templateId": "convert_btn",
+        "keyChain": [],
+        "event": "click",
+        "toolMockResponse": {
+          "status": "success",
+          "data": { "value": 77, "unit": "F" }
+        },
+        "expect": {
+          "ok": true,
+          "state": {
+            "convertStatus": "success",
+            "convertError": "",
+            "convertResult": { "value": 77, "unit": "F" }
+          },
+          "computed": { "hasResult": true, "hasError": false },
+          "visibleNodeIds": ["result_stat"],
+          "hiddenNodeIds": ["error_callout"]
+        }
+      }
+    ],
+    "supersededChainTest": {
+      "templateId": "convert_and_send_btn",
+      "event": "click",
+      "firstState": { "amount": 10, "fromUnit": "km", "toUnit": "m" },
+      "secondState": { "amount": 25, "fromUnit": "C", "toUnit": "F" },
+      "firstResponse": { "status": "success", "data": { "value": 10000, "unit": "m" } },
+      "secondResponse": { "status": "success", "data": { "value": 77, "unit": "F" } },
+      "resolveOrder": ["second", "first"],
+      "expect": {
+        "firstAborted": true,
+        "firstAbortReason": "superseded",
+        "sentMessages": ["请解释 25 C 换算为 F 的应用场景。"],
+        "finalResult": { "value": 77, "unit": "F" },
+        "finalStatus": "success"
+      }
+    },
+    "expected": {
+      "normalValue": 77,
+      "supersededStaleSendBlocked": true
+    }
+  }
+}
