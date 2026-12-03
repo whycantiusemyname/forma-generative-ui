@@ -21,6 +21,18 @@ LOCK = threading.Lock()
 LOCAL = {"localhost", "127.0.0.1", "::1"}
 TOOLS = tools.ToolExecutor()
 ATTACHMENTS = attachments.AttachmentCache()
+HOST_CSP = (
+    "default-src 'self'; script-src 'self'; worker-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
+    "font-src 'self'; connect-src 'self'; frame-src 'self'; "
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+)
+SANDBOX_RUNNER_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "img-src data: blob:; font-src data:; connect-src 'none'; "
+    "media-src data: blob:; worker-src 'none'; frame-ancestors 'self'; "
+    "form-action 'none'; base-uri 'none'"
+)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -29,17 +41,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def send_bytes(self, code, data, mime, cache="no-store"):
+    def send_bytes(self, code, data, mime, cache="no-store", csp=HOST_CSP):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
-        )
+        self.send_header("Content-Security-Policy", csp)
         self.end_headers()
         self.wfile.write(data)
 
@@ -111,6 +120,18 @@ class Handler(BaseHTTPRequestHandler):
                 if preset in EXAMPLES:
                     item = store.chat_detail(store.open_example(preset))
             self.reply(item or {"error": "对话不存在。"}, 200 if item else 404)
+        elif path == "/sandbox/runner.html":
+            runner = (PUBLIC / "sandbox-runner.html").resolve()
+            if PUBLIC not in runner.parents or not runner.is_file():
+                self.reply({"error": "未找到资源。"}, 404)
+                return
+            self.send_bytes(
+                200,
+                runner.read_bytes(),
+                "text/html; charset=utf-8",
+                "no-store",
+                csp=SANDBOX_RUNNER_CSP,
+            )
         elif path.startswith("/api/"):
             self.reply({"error": "未找到接口。"}, 404)
         else:
