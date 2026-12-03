@@ -4,8 +4,12 @@ import { assertProtocolJson } from "./runtime-core.js";
 // independently so a late caller cannot write to its original targets.
 const activeRequests = new WeakMap();
 
-async function callTool(op, broker, commitState, notice) {
-  if (!broker) return notice("当前环境未启用宿主工具。");
+async function callTool(op, broker, commitState, notice, isStale) {
+  if (isStale?.()) return { status: "superseded" };
+  if (!broker) {
+    notice("当前环境未启用宿主工具。");
+    return { status: "error" };
+  }
   let requests = activeRequests.get(broker);
   if (!requests) activeRequests.set(broker, requests = new Map());
   const token = Symbol();
@@ -26,7 +30,9 @@ async function callTool(op, broker, commitState, notice) {
       tool: op.tool, args: op.args, confirmed: !!op.confirmed,
     });
     const slot = broker.getState(op.slotId);
-    if (requests.get(op.slotId) !== token || slot !== result) return;
+    if (isStale?.() || requests.get(op.slotId) !== token || slot !== result) {
+      return { status: "superseded" };
+    }
     if (slot.status === "success") {
       publish("success", { resultTarget: slot.data, errorTarget: "" });
     } else if (slot.status === "confirmation_required") {
@@ -36,22 +42,31 @@ async function callTool(op, broker, commitState, notice) {
       publish("error", { errorTarget: slot.error || "工具调用失败" });
       notice("工具执行失败：" + (slot.error || "未知错误"));
     }
+    return { status: slot.status };
   } catch (error) {
-    if (requests.get(op.slotId) !== token) return;
+    if (isStale?.() || requests.get(op.slotId) !== token) {
+      return { status: "superseded" };
+    }
     const message = String(error.message || "工具调用失败").slice(0, 4000);
     publish("error", { errorTarget: message });
     notice("工具执行失败：" + message);
+    return { status: "error" };
   } finally {
     if (requests.get(op.slotId) === token) requests.delete(op.slotId);
   }
 }
 
-export async function runHostOps(hostOps, { notice, sendMessage, clipboard, openWindow, toolBroker, commitState }) {
+export async function runHostOps(hostOps, { notice, sendMessage, clipboard, openWindow, toolBroker, commitState, isStale }) {
   for (const op of hostOps) {
+    if (isStale?.()) return { aborted: true, reason: "stale" };
     switch (op.op) {
-      case "callTool":
-        await callTool(op, toolBroker, commitState, notice);
+      case "callTool": {
+        const outcome = await callTool(op, toolBroker, commitState, notice, isStale);
+        if (outcome?.status === "superseded" || isStale?.()) {
+          return { aborted: true, reason: "superseded" };
+        }
         break;
+      }
       case "openEntityDetail": {
         const entity = toolBroker?.getEntity(op.refId);
         if (!entity) notice("未找到实体引用：" + op.refId);

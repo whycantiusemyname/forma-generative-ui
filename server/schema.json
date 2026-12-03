@@ -1969,5 +1969,60 @@
       "slide"
     ],
     "writableBind": true
+  },
+  "sandbox-app": {
+    "props": {
+      "title": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "summary": {
+        "type": "string",
+        "phase": "render",
+        "required": false
+      },
+      "height": {
+        "type": "number",
+        "phase": "literal",
+        "required": false,
+        "min": 160,
+        "max": 1200
+      },
+      "bind": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "initialState": {
+        "type": "any",
+        "phase": "literal",
+        "required": false
+      },
+      "capabilities": {
+        "type": "array",
+        "phase": "literal",
+        "required": false
+      },
+      "html": {
+        "type": "string",
+        "phase": "literal",
+        "required": true
+      },
+      "css": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      },
+      "js": {
+        "type": "string",
+        "phase": "literal",
+        "required": false
+      }
+    },
+    "events": [],
+    "children": [],
+    "writableBind": true,
+    "description": "Isolated offline HTML/CSS/JS sandbox application (HTML/CSS/JS/initialState are literal-only; capabilities restricted to state and resize)."
   }
 }

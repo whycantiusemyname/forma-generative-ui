@@ -1,0 +1,77 @@
+import hashlib
+import json
+
+ALLOWED_SANDBOX_CAPABILITIES = ("state", "resize")
+SANDBOX_LITERAL_FIELDS = ("html", "css", "js", "initialState")
+SANDBOX_MAX_PROPS_BYTES = 80000
+
+
+def canonical_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def sandbox_source_payload(node):
+    props = node.get("props") if isinstance(node, dict) else {}
+    if not isinstance(props, dict):
+        props = {}
+    return {
+        "id": node.get("id", "") if isinstance(node, dict) else "",
+        "bind": props.get("bind") if isinstance(props.get("bind"), str) else "",
+        "capabilities": (
+            list(props.get("capabilities"))
+            if isinstance(props.get("capabilities"), list)
+            else []
+        ),
+        "html": props.get("html") if isinstance(props.get("html"), str) else "",
+        "css": props.get("css") if isinstance(props.get("css"), str) else "",
+        "js": props.get("js") if isinstance(props.get("js"), str) else "",
+        "initialState": props.get("initialState", None),
+    }
+
+
+def sandbox_source_hash(node):
+    raw = canonical_json(sandbox_source_payload(node)).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def collect_sandbox_hashes(nodes):
+    hashes = {}
+    for node in nodes or ():
+        if isinstance(node, dict) and node.get("type") == "sandbox-app":
+            ident = node.get("id")
+            if isinstance(ident, str) and ident:
+                hashes[ident] = sandbox_source_hash(node)
+    return hashes
+
+
+def can_run_sandbox_app(message, node):
+    if not isinstance(message, dict) or not isinstance(node, dict):
+        return {"allowed": False, "reason": "missing_report"}
+    status = message.get("status")
+    if status not in ("done", "example"):
+        return {
+            "allowed": False,
+            "reason": "streaming" if status == "streaming" else "not_ready",
+        }
+    verify = message.get("verify")
+    if not isinstance(verify, dict):
+        return {"allowed": False, "reason": "missing_report"}
+    msg_rev = message.get("revision")
+    expected_rev = msg_rev if type(msg_rev) is int else 1
+    if verify.get("revision") != expected_rev:
+        return {"allowed": False, "reason": "revision_mismatch"}
+    blocking = verify.get("blocking")
+    if not verify.get("ok") or not isinstance(blocking, list) or len(blocking) > 0:
+        return {"allowed": False, "reason": "blocking_errors"}
+    coverage = verify.get("coverage")
+    if not isinstance(coverage, dict):
+        return {"allowed": False, "reason": "missing_report"}
+    if coverage.get("static") != "pass" or coverage.get("sandboxCompile") != "pass":
+        return {"allowed": False, "reason": "required_check_skipped"}
+    if verify.get("hasDslDynamic") and coverage.get("defaultEval") != "pass":
+        return {"allowed": False, "reason": "required_check_skipped"}
+    hashes = verify.get("sourceHashes")
+    node_id = node.get("id", "")
+    if not isinstance(hashes, dict) or hashes.get(node_id) != sandbox_source_hash(node):
+        return {"allowed": False, "reason": "source_mismatch"}
+    return {"allowed": True, "reason": "verified"}

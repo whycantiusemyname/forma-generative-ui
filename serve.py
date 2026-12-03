@@ -186,8 +186,25 @@ class Handler(BaseHTTPRequestHandler):
         if not re.fullmatch(r"/api/messages/[\w-]+/state", path):
             return self.reply({"error": "未找到接口。"}, 404)
         try:
-            changes = self.payload(128000).get("changes")
-            self.reply({"state": store.change_state(path.split("/")[3], changes)})
+            body = self.payload(128000)
+            changes = body.get("changes")
+            expected_revision = body.get("revision")
+            self.reply(
+                {
+                    "state": store.change_state(
+                        path.split("/")[3], changes, expected_revision=expected_revision
+                    )
+                }
+            )
+        except store.StaleRevisionError as exc:
+            self.reply(
+                {
+                    "error": str(exc),
+                    "code": "stale_revision",
+                    "revision": exc.current_revision,
+                },
+                409,
+            )
         except (ValueError, TypeError, OverflowError, RecursionError) as exc:
             self.reply({"error": str(exc)[:180]}, 400)
         except KeyError:
@@ -260,6 +277,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "chatId": chat,
                     "messageId": mid,
+                    "revision": store.get_revision(mid),
                     "model": self.server.api.model,
                     "replay": replay,
                 },

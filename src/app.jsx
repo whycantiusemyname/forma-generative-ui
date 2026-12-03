@@ -24,6 +24,7 @@ import {
   generate,
   queueState,
   outstanding,
+  discardState,
   flushState,
   flushAll,
   restorePending,
@@ -163,7 +164,7 @@ function App() {
       if (loaded.current.get(id) !== seq) return;
       data.messages = data.messages.map((m) => ({
         ...m,
-        state: { ...m.state, ...outstanding(m.id) },
+        state: { ...m.state, ...outstanding(m.id, m.revision) },
       }));
       setPages((old) => ({ ...old, [id]: data }));
     } catch (e) {
@@ -263,8 +264,9 @@ function App() {
     });
   }
   function stateChange(mid, changes) {
+    const rev = messages.find((m) => m.id === mid)?.revision ?? 1;
     patch(route, mid, (m) => ({ ...m, state: { ...m.state, ...changes } }));
-    queueState(mid, changes);
+    queueState(mid, changes, rev);
   }
   async function openExample(key) {
     try {
@@ -330,6 +332,9 @@ function App() {
     const rid = crypto.randomUUID(),
       mid = retry || rid;
     let id = isNew ? "draft-" + rid : route;
+    const prevRev = retry
+      ? (messages.find((m) => m.id === retry)?.revision ?? 1)
+      : 0;
     const assistant = {
       id: mid,
       created: Date.now() / 1000,
@@ -339,6 +344,8 @@ function App() {
       nodes: [],
       state: {},
       events: [],
+      revision: retry ? prevRev + 1 : 1,
+      verify: null,
       status: "streaming",
       error: "",
     };
@@ -347,13 +354,15 @@ function App() {
     let lockKey = route;
     submitting.current.add(lockKey);
     if (sourceId) {
-      const saved = await flushState(sourceId);
+      const sourceRev = messages.find((m) => m.id === sourceId)?.revision ?? null;
+      const saved = await flushState(sourceId, sourceRev);
       if (!saved.ok || active.current !== route) {
         submitting.current.delete(lockKey);
         if (!saved.ok) notice("控件状态未保存，本次发送已取消：" + saved.error);
         return;
       }
     }
+    if (retry) discardState(mid, assistant.revision);
     setPages((old) => {
       const current = old[id] ?? next;
       return {
@@ -424,6 +433,10 @@ function App() {
                 stick.current = true;
               }
             }
+            if (Number.isInteger(data.revision)) {
+              discardState(mid, data.revision);
+              patch(id, mid, (m) => ({ ...m, revision: data.revision }));
+            }
             setChats((old) => [
               {
                 id,
@@ -449,12 +462,31 @@ function App() {
               nodes: [...m.nodes, data.node],
               events: [...m.events, data.event],
             }));
+          } else if (type === "repair") {
+            if (Number.isInteger(data.revision)) discardState(mid, data.revision);
+            patch(id, mid, (m) => ({
+              ...m,
+              preview: undefined,
+              state: {},
+              verify: null,
+              revision: Number.isInteger(data.revision) ? data.revision : m.revision,
+              events: data.event ? [...m.events, data.event] : m.events,
+            }));
           } else if (type === "linked") {
+            if (Number.isInteger(data.revision)) discardState(mid, data.revision);
             patch(id, mid, (m) => ({
               ...m,
               text: data.text,
               nodes: data.nodes,
+              ...(data.state !== undefined ? { state: data.state } : {}),
+              ...(Number.isInteger(data.revision) ? { revision: data.revision } : {}),
               preview: undefined,
+            }));
+          } else if (type === "verify") {
+            patch(id, mid, (m) => ({
+              ...m,
+              verify: data.report ?? data.verify ?? null,
+              events: data.event ? [...m.events, data.event] : m.events,
             }));
           } else if (type === "diagnostic") {
             patch(id, mid, (m) => ({
@@ -479,6 +511,8 @@ function App() {
               status: data.status,
               error: data.error,
               events: data.events,
+              revision: Number.isInteger(data.revision) ? data.revision : m.revision,
+              verify: data.verify !== undefined ? data.verify : m.verify,
             }));
           }
         },

@@ -1215,7 +1215,14 @@ export function RenderedUI({
         throw error;
       }
     },
-  }), [message.id]);
+  }), [message.id, message.revision]);
+  const actionGenRef = useRef(0);
+  useEffect(() => {
+    actionGenRef.current += 1;
+    return () => {
+      actionGenRef.current += 1;
+    };
+  }, [message.id, message.revision]);
   const worker = useRef(null),
     pendingTurn = useRef(null),
     inFlight = useRef(false),
@@ -1225,7 +1232,7 @@ export function RenderedUI({
     liveStateRef = useRef({}),
     warningRef = useRef(onWarnings);
   warningRef.current = onWarnings;
-  const values = { ...rendered.defaults, ...message.state, ...outstanding(message.id) };
+  const values = { ...rendered.defaults, ...message.state, ...outstanding(message.id, message.revision) };
   liveStateRef.current = values;
   useLayoutEffect(() => {
     let engine;
@@ -1286,7 +1293,7 @@ export function RenderedUI({
     if (!worker.current) return;
     const job = {
       nodes,
-      state: { ...message.state, ...outstanding(message.id) },
+      state: { ...message.state, ...outstanding(message.id, message.revision) },
       time,
       playing,
       settled: message.status !== "streaming",
@@ -1297,7 +1304,7 @@ export function RenderedUI({
       inFlight.current = true;
       worker.current.postMessage(job);
     }
-  }, [nodes, message.status, message.state, time, playing]);
+  }, [nodes, message.status, message.state, message.revision, time, playing]);
   if (broken || (!rendered.roots.length && rendered.warnings.length))
     return (
       <section className="reading-panel">
@@ -1328,8 +1335,10 @@ export function RenderedUI({
     }
     const changed = Object.keys(res.patch).length > 0;
     if (changed) commit(res.patch);
+    const gen = actionGenRef.current;
     void runHostOps(res.hostOps, {
       notice, sendMessage, toolBroker, commitState: commit,
+      isStale: () => actionGenRef.current !== gen,
       clipboard: navigator.clipboard,
       openWindow: (...args) => window.open(...args),
     });
@@ -1349,10 +1358,12 @@ export function RenderedUI({
     });
   }
   const writableSet =
-    rendered.version === 2 && Array.isArray(rendered.writableKeys)
-      ? new Set(rendered.writableKeys)
+    rendered.version === 2 &&
+    Array.isArray(rendered.persistableKeys || rendered.writableKeys)
+      ? new Set(rendered.persistableKeys || rendered.writableKeys)
       : null;
   const reset = (root) => {
+    actionGenRef.current += 1;
     play(null);
     setTime(0);
     if (!root) {

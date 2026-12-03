@@ -7,6 +7,7 @@ import urllib.request
 from . import catalog, providers, store, web_search
 from .preview import preview_record
 from .reading import description
+from .sandbox_contract import SANDBOX_MAX_PROPS_BYTES
 
 COMPONENTS = catalog.COMPONENTS
 KEY = store.KEY
@@ -609,6 +610,21 @@ def normalize_control(kind, props, declared):
         for field in ("in", "key"):
             if not isinstance(props.get(field), str) or not props[field].strip():
                 return field
+    elif kind == "sandbox-app":
+        if not isinstance(props.get("html"), str):
+            return "html"
+        for field in ("css", "js"):
+            if field in props and not isinstance(props[field], str):
+                return field
+        if "bind" in props and not store.valid_name(props["bind"]):
+            return "bind"
+        if "initialState" in props and not store.valid_json(props["initialState"]):
+            return "initialState"
+        if "capabilities" in props and (
+            not isinstance(props["capabilities"], list)
+            or any(not isinstance(c, str) for c in props["capabilities"])
+        ):
+            return "capabilities"
     if any(not store.valid_name(k) or k in declared for k in names) or len(
         names
     ) != len(set(names)):
@@ -722,6 +738,12 @@ def generate(
         parent = item.get("parent") or "root"
         ident = item.get("id")
         props = item.get("props", {})
+        props_encoded = store.encode(props) if isinstance(props, dict) else ""
+        props_too_large = (
+            len(props_encoded.encode("utf-8")) > SANDBOX_MAX_PROPS_BYTES
+            if kind == "sandbox-app"
+            else len(props_encoded) > 24000
+        )
         if (
             not isinstance(kind, str)
             or kind not in COMPONENTS
@@ -734,7 +756,7 @@ def generate(
             or parents[parent] >= 12
             or len(nodes) >= 240
             or not isinstance(props, dict)
-            or len(store.encode(props)) > 24000
+            or props_too_large
         ):
             if not preview and kind not in ("done", "end"):
                 ignored += 1
@@ -756,7 +778,7 @@ def generate(
             if (
                 meta_ids
                 or kind in store.META
-                or kind in ("each", "group")
+                or kind in ("each", "group", "sandbox-app")
                 or "when" in node
                 or "on" in props
                 or parent in dynamic_ancestors
@@ -835,7 +857,6 @@ def generate(
             failed_meta_kinds.clear()
             accepted_meta_kinds.clear()
             note("repair", "根据校验诊断自动修复")
-            emit("repair", {"event": events[-1]})
             finished, ignored, intro = False, 0, ""
             nodes.clear()
             parents.clear()
@@ -843,8 +864,9 @@ def generate(
             declared.clear()
             meta_ids.clear()
             dynamic_ancestors.clear()
-            store.save_reply(mid, intro, nodes, events)
-            emit("linked", {"text": intro, "nodes": []})
+            new_rev = store.reset_reply_for_repair(mid, events)
+            emit("repair", {"event": events[-1], "revision": new_rev})
+            emit("linked", {"text": intro, "nodes": [], "state": {}, "revision": new_rev})
             yield from retry(build_repair_feedback(diagnostics))
 
     repaired = False
@@ -933,4 +955,12 @@ def generate(
         }[status],
     )
     store.save_reply(mid, intro, nodes, events, status, error)
-    emit("finish", {"status": status, "error": error, "events": events})
+    emit(
+        "finish",
+        {
+            "status": status,
+            "error": error,
+            "events": events,
+            "revision": store.get_revision(mid),
+        },
+    )

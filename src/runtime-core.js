@@ -1,5 +1,6 @@
 import { chartDefaults } from "./chart-bindings.js";
 import { canonical } from "./variants.js";
+import { SANDBOX_LITERAL_FIELDS } from "./sandbox-contract.js";
 import {
   arrowScope,
   parse,
@@ -64,7 +65,8 @@ function defaultsFor(nodes, declared, version = 1) {
   for (const n of nodes) {
     const p = n.props || {},
       kind = canonical(n.type),
-      key = version === 2 ? p.bind : p.bind || n.id;
+      isActivity = kind === "countdown" || (kind === "list" && p.editable === true),
+      key = isActivity ? p.bind || n.id : version === 2 ? p.bind : p.bind || n.id;
     if (kind === "chart" && p.layout === "explorer") {
       for (const [name, value] of Object.entries(
         chartDefaults(n.id, p, children.get(n.id)),
@@ -83,6 +85,16 @@ function defaultsFor(nodes, declared, version = 1) {
       for (const axis of [p.xBind, p.yBind])
         if (validName(axis) && !Object.hasOwn(defaults, axis)) defaults[axis] = 50;
       if (validName(p.bind) && !Object.hasOwn(defaults, p.bind)) defaults[p.bind] = { x: 50, y: 50 };
+    }
+    if (kind === "sandbox-app") {
+      if (
+        validName(p.bind) &&
+        !Object.hasOwn(defaults, p.bind) &&
+        Object.hasOwn(p, "initialState")
+      ) {
+        defaults[p.bind] = p.initialState;
+      }
+      continue;
     }
     if (!key || reserved.has(key)) continue;
     if (Object.hasOwn(declared, key)) {
@@ -194,8 +206,9 @@ const protectedNames = new Set([
   "$value",
   "$index",
 ]);
+const KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const validName = (name) =>
-  typeof name === "string" && name.length && !protectedNames.has(name);
+  typeof name === "string" && KEY_RE.test(name) && !protectedNames.has(name);
 const diagnostic = (message, level = "error", nodeId) => ({
   level,
   message,
@@ -205,7 +218,7 @@ const diagnostic = (message, level = "error", nodeId) => ({
 export function compileIR(nodes = []) {
   const version = nodes.some(
     (n) =>
-      ["state", "computed", "group", "each"].includes(n.type) ||
+      ["state", "computed", "group", "each", "sandbox-app"].includes(n.type) ||
       (n.type === "protocol" && n.props?.version === 2) ||
       Object.hasOwn(n, "when") ||
       Object.hasOwn(n.props || {}, "when") ||
@@ -217,6 +230,8 @@ export function compileIR(nodes = []) {
     version,
     stateDecls: Object.create(null),
     writableKeys: new Set(),
+    activityKeys: new Map(),
+    persistableKeys: new Set(),
     computedKeys: new Set(),
     computedDecls: [],
     visualNodes: [],
@@ -279,15 +294,28 @@ export function compileIR(nodes = []) {
     ir.templateById.set(n.id, n);
     if (!ir.childrenByParent.has(parent)) ir.childrenByParent.set(parent, []);
     ir.childrenByParent.get(parent).push(n);
-    if (canonical(n.type) === "plot-surface")
-      for (const axis of [p.xBind, p.yBind])
-        if (validName(axis)) ir.writableKeys.add(axis);
-    if (validName(p.bind)) ir.writableKeys.add(p.bind);
+    const kind = canonical(n.type);
+    const isActivity = kind === "countdown" || (kind === "list" && p.editable === true);
+    if (isActivity) {
+      const aKey = typeof p.bind === "string" && p.bind ? p.bind : n.id;
+      if (validName(aKey)) ir.activityKeys.set(aKey, kind);
+    } else {
+      if (validName(p.bind)) ir.writableKeys.add(p.bind);
+      if (kind === "plot-surface") {
+        const pointKey =
+          typeof p.bind === "string" ? p.bind : version === 2 ? null : n.id;
+        if (validName(pointKey)) ir.writableKeys.add(pointKey);
+        for (const axis of [p.xBind, p.yBind])
+          if (validName(axis)) ir.writableKeys.add(axis);
+      }
+    }
   }
+  for (const key of ir.activityKeys.keys()) ir.writableKeys.delete(key);
   for (const d of pending) {
     if (
       !validName(d?.name) ||
       ir.writableKeys.has(d.name) ||
+      ir.activityKeys.has(d.name) ||
       ir.computedKeys.has(d.name)
     )
       ir.diagnostics.push(diagnostic("派生名无效或重复 " + d?.name));
@@ -296,6 +324,10 @@ export function compileIR(nodes = []) {
       ir.computedDecls.push(d);
     }
   }
+  for (const key of ir.writableKeys)
+    if (!ir.computedKeys.has(key)) ir.persistableKeys.add(key);
+  for (const key of ir.activityKeys.keys())
+    if (!ir.computedKeys.has(key)) ir.persistableKeys.add(key);
   return ir;
 }
 
@@ -394,6 +426,8 @@ export function evaluateTree({
     roots: [],
     defaults: {},
     writableKeys: [...ir.writableKeys],
+    activityKeys: Object.fromEntries(ir.activityKeys),
+    persistableKeys: [...ir.persistableKeys],
     computed: {},
     diagnostics: [],
     warnings: [],
@@ -429,28 +463,39 @@ export function evaluateTree({
         continue;
       }
       const { on, when, ...rawRender } = n.props || {};
-      const render =
-        n.type === "svg" || canonical(n.type) === "vector"
-          ? Object.fromEntries(
-              Object.entries(rawRender).map(([k, v]) => [
-                k,
-                typeof v === "string" &&
-                (k === "markup" || k === "svg" || k === "code" || k === "children")
-                  ? v.replace(/\{\{([^{}]+)\}\}/g, (_, expr) =>
-                      "{{" +
-                      expr
-                        .replace(/&lt;/g, "<")
-                        .replace(/&gt;/g, ">")
-                        .replace(/&amp;/g, "&")
-                        .replace(/&apos;/g, "'")
-                        .replace(/&quot;/g, '"') +
-                      "}}",
-                    )
-                  : v,
-              ]),
-            )
-          : rawRender;
-      let props = resolveTemplate(render, scope, ctx);
+      let props;
+      if (n.type === "sandbox-app") {
+        const metaRender = {};
+        const literalFields = {};
+        for (const [k, v] of Object.entries(rawRender)) {
+          if (SANDBOX_LITERAL_FIELDS.includes(k)) literalFields[k] = v;
+          else metaRender[k] = v;
+        }
+        props = { ...resolveTemplate(metaRender, scope, ctx), ...literalFields };
+      } else {
+        const render =
+          n.type === "svg" || canonical(n.type) === "vector"
+            ? Object.fromEntries(
+                Object.entries(rawRender).map(([k, v]) => [
+                  k,
+                  typeof v === "string" &&
+                  (k === "markup" || k === "svg" || k === "code" || k === "children")
+                    ? v.replace(/\{\{([^{}]+)\}\}/g, (_, expr) =>
+                        "{{" +
+                        expr
+                          .replace(/&lt;/g, "<")
+                          .replace(/&gt;/g, ">")
+                          .replace(/&amp;/g, "&")
+                          .replace(/&apos;/g, "'")
+                          .replace(/&quot;/g, '"') +
+                        "}}",
+                      )
+                    : v,
+                ]),
+              )
+            : rawRender;
+        props = resolveTemplate(render, scope, ctx);
+      }
       const id = encodeInstanceId(n.id, chain);
       if (n.type === "plot")
         props = plot(
@@ -545,6 +590,19 @@ function utf8ByteLength(str) {
   return bytes;
 }
 
+export function codePointLength(str) {
+  let count = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    count++;
+  }
+  return count;
+}
+
 export function assertProtocolJson(value, depth = 0, seen = new Set()) {
   if (depth > 6) throw Error("状态嵌套层级超过限制");
   if (value === null || typeof value === "boolean") return;
@@ -553,7 +611,7 @@ export function assertProtocolJson(value, depth = 0, seen = new Set()) {
     return;
   }
   if (typeof value === "string") {
-    if (value.length > 4000) throw Error("状态字符串超过长度限制");
+    if (codePointLength(value) > 4000) throw Error("状态字符串超过长度限制");
     return;
   }
   if (typeof value !== "object")
@@ -575,7 +633,7 @@ export function assertProtocolJson(value, depth = 0, seen = new Set()) {
     const keys = Object.keys(value);
     if (keys.length > 64) throw Error("状态对象键数超过限制");
     for (const k of keys) {
-      if (reserved.has(k) || k.length > 128)
+      if (reserved.has(k) || codePointLength(k) > 128)
         throw Error("状态对象包含非法键名 " + k);
       assertProtocolJson(value[k], depth + 1, seen);
     }

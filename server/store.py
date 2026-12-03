@@ -33,6 +33,12 @@ def db():
         conn.close()
 
 
+class StaleRevisionError(ValueError):
+    def __init__(self, current_revision):
+        super().__init__("内容已更新，旧状态修改已忽略。")
+        self.current_revision = current_revision
+
+
 def init(path):
     global FILE
     FILE = path
@@ -46,13 +52,23 @@ def init(path):
           seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, chat TEXT NOT NULL REFERENCES chats(id),
           role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', nodes TEXT NOT NULL DEFAULT '[]',
           state TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL, events TEXT NOT NULL DEFAULT '[]',
-          error TEXT NOT NULL DEFAULT '', created REAL NOT NULL);
+          error TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
+          revision INTEGER NOT NULL DEFAULT 1, verify TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS message_views(
           message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
           nodes TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat,seq);
         CREATE UNIQUE INDEX IF NOT EXISTS one_stream ON messages(chat) WHERE status='streaming';
         """)
+        cols = {row["name"] for row in c.execute("PRAGMA table_info(messages)")}
+        if "revision" not in cols:
+            c.execute(
+                "ALTER TABLE messages ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"
+            )
+        if "verify" not in cols:
+            c.execute(
+                "ALTER TABLE messages ADD COLUMN verify TEXT NOT NULL DEFAULT ''"
+            )
         c.execute(
             "UPDATE messages SET status='interrupted',error='上一次生成随服务退出而中断。' WHERE status='streaming'"
         )
@@ -65,9 +81,12 @@ def init(path):
             preset = EXAMPLES.get(row["preset"])
             if preset:
                 data = encode(preset["nodes"])
+                verify_json = (
+                    encode(preset["verify"]) if isinstance(preset.get("verify"), dict) else ""
+                )
                 c.execute(
-                    "UPDATE messages SET text=?,nodes=? WHERE chat=? AND status='example' AND (nodes<>? OR text<>?)",
-                    (preset["intro"], data, row["id"], data, preset["intro"]),
+                    "UPDATE messages SET text=?,nodes=?,verify=? WHERE chat=? AND status='example' AND (nodes<>? OR text<>? OR verify<>?)",
+                    (preset["intro"], data, verify_json, row["id"], data, preset["intro"], verify_json),
                 )
 
 
@@ -78,14 +97,15 @@ def seed(c, key):
     e = EXAMPLES[key]
     chat = "example-" + key
     ts = time.time()
+    verify_json = encode(e["verify"]) if isinstance(e.get("verify"), dict) else ""
     c.execute("INSERT INTO chats VALUES(?,?,?,?)", (chat, e["title"], key, ts))
     c.execute(
         "INSERT INTO messages(id,chat,role,text,status,created) VALUES(?,?,?,?,?,?)",
         (ident(), chat, "user", e["prompt"], "done", ts),
     )
     c.execute(
-        "INSERT INTO messages(id,chat,role,text,nodes,status,created) VALUES(?,?,?,?,?,?,?)",
-        (ident(), chat, "assistant", e["intro"], encode(e["nodes"]), "example", ts),
+        "INSERT INTO messages(id,chat,role,text,nodes,status,created,revision,verify) VALUES(?,?,?,?,?,?,?,1,?)",
+        (ident(), chat, "assistant", e["intro"], encode(e["nodes"]), "example", ts, verify_json),
     )
     return chat
 
@@ -105,6 +125,9 @@ def message(r):
     out = dict(r)
     for key in ("nodes", "state", "events"):
         out[key] = json.loads(out[key])
+    raw_verify = out.get("verify")
+    out["verify"] = json.loads(raw_verify) if raw_verify else None
+    out["revision"] = out.get("revision") if type(out.get("revision")) is int else 1
     if out["role"] == "assistant" and out["status"] != "example":
         start = next((e for e in out["events"] if e["kind"] == "start"), {})
         out["model"] = start.get("model") or (
@@ -117,6 +140,29 @@ def message(r):
     out["fallback"] = description(out.get("displayNodes", out["nodes"]))
     out.pop("seq", None)
     return out
+
+
+def recent_messages(chat, exclude_mid=None, limit=12):
+    with db() as c:
+        rows = c.execute(
+            """SELECT m.*, v.nodes AS display_nodes FROM messages AS m
+               LEFT JOIN message_views AS v ON v.message_id=m.id
+               WHERE m.chat=? AND (? IS NULL OR m.id<>?)
+               ORDER BY m.seq DESC LIMIT ?""",
+            (chat, exclude_mid, exclude_mid, limit),
+        ).fetchall()
+    return [message(r) for r in reversed(rows)]
+
+
+def get_revision(mid):
+    if not FILE:
+        return 1
+    try:
+        with db() as c:
+            row = c.execute("SELECT revision FROM messages WHERE id=?", (mid,)).fetchone()
+            return row["revision"] if row else 1
+    except sqlite3.OperationalError:
+        return 1
 
 
 def chat_detail(chat):
@@ -173,7 +219,7 @@ def start_turn(chat, prompt, request_id, retry):
             ):
                 raise ValueError("只能重试最后一次未完成的回答。")
             c.execute(
-                "UPDATE messages SET text='',nodes='[]',events='[]',state='{}',error='',status='streaming',created=? WHERE id=?",
+                "UPDATE messages SET text='',nodes='[]',events='[]',state='{}',verify='',error='',revision=revision+1,status='streaming',created=? WHERE id=?",
                 (ts, retry),
             )
             c.execute("DELETE FROM message_views WHERE message_id=?", (retry,))
@@ -195,12 +241,31 @@ def start_turn(chat, prompt, request_id, retry):
         return chat, request_id, False
 
 
-def save_reply(mid, intro, nodes, events, status="streaming", error=""):
+def reset_reply_for_repair(mid, events):
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
         c.execute(
-            "UPDATE messages SET text=?,nodes=?,events=?,status=?,error=? WHERE id=?",
-            (intro, encode(nodes), encode(events), status, error, mid),
+            "UPDATE messages SET text='',nodes='[]',state='{}',verify='',events=?,revision=revision+1 WHERE id=?",
+            (encode(events), mid),
         )
+        c.execute("DELETE FROM message_views WHERE message_id=?", (mid,))
+        row = c.execute("SELECT revision FROM messages WHERE id=?", (mid,)).fetchone()
+        return row["revision"] if row else 1
+
+
+def save_reply(mid, intro, nodes, events, status="streaming", error="", verify=None):
+    with db() as c:
+        if verify is None:
+            c.execute(
+                "UPDATE messages SET text=?,nodes=?,events=?,status=?,error=? WHERE id=?",
+                (intro, encode(nodes), encode(events), status, error, mid),
+            )
+        else:
+            verify_text = encode(verify) if isinstance(verify, dict) else ""
+            c.execute(
+                "UPDATE messages SET text=?,nodes=?,events=?,status=?,error=?,verify=? WHERE id=?",
+                (intro, encode(nodes), encode(events), status, error, verify_text, mid),
+            )
 
 
 def valid_activity_state(value):
@@ -252,7 +317,7 @@ def detect_protocol_version(nodes):
         props = node.get("props", {})
         kind = node.get("type")
         if (
-            kind in ("state", "computed", "each", "group")
+            kind in ("state", "computed", "each", "group", "sandbox-app")
             or kind == "protocol"
             and props.get("version") == 2
             or "when" in node
@@ -270,7 +335,10 @@ def valid_json(value, depth=0):
         return len(value) <= 200 and all(valid_json(v, depth + 1) for v in value)
     if isinstance(value, dict):
         return len(value) <= 64 and all(
-            isinstance(k, str) and k not in UNSAFE and valid_json(v, depth + 1)
+            isinstance(k, str)
+            and len(k) <= 128
+            and k not in UNSAFE
+            and valid_json(v, depth + 1)
             for k, v in value.items()
         )
     if isinstance(value, str):
@@ -315,37 +383,88 @@ def valid_plot_point(value):
     )
 
 
-def validate_changes(nodes, changes):
+def state_key_sets(nodes):
     v2 = detect_protocol_version(nodes) == 2
+    activities, plot_points, writable, computed = {}, set(), set(), set()
+    pending_computed = []
+    seen_visual = set()
+    visual_started = False
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        kind = node.get("type")
+        p = node.get("props") if isinstance(node.get("props"), dict) else {}
+        parent = node.get("parent") or "root"
+        ident = node.get("id")
+        if kind in META:
+            if visual_started or parent != "root":
+                continue
+            if kind == "state":
+                for k in state_values(p):
+                    if valid_name(k):
+                        writable.add(k)
+            elif kind == "computed":
+                pending_computed.extend(computed_items(p))
+            continue
+        visual_started = True
+        if (v2 and ident in seen_visual) or (parent != "root" and parent not in seen_visual):
+            continue
+        if isinstance(ident, str):
+            seen_visual.add(ident)
+        bind = p.get("bind")
+        activity = kind == "countdown" or (kind == "list" and p.get("editable") is True)
+        if activity:
+            a_key = bind if isinstance(bind, str) and bind else ident
+            if valid_name(a_key):
+                activities[a_key] = kind
+        else:
+            if valid_name(bind):
+                writable.add(bind)
+            if kind == "plot-surface":
+                point_key = bind if isinstance(bind, str) else (None if v2 else ident)
+                if valid_name(point_key):
+                    plot_points.add(point_key)
+                    writable.add(point_key)
+                for axis_bind in (p.get("xBind"), p.get("yBind")):
+                    if valid_name(axis_bind):
+                        writable.add(axis_bind)
+    for k in activities:
+        writable.discard(k)
+    for item in pending_computed:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if (
+            valid_name(name)
+            and name not in writable
+            and name not in activities
+            and name not in computed
+        ):
+            computed.add(name)
+    persistable = (writable | set(activities)) - computed
+    return {
+        "version": 2 if v2 else 1,
+        "writableKeys": writable - computed,
+        "activityKeys": activities,
+        "persistableKeys": persistable,
+        "computedKeys": computed,
+        "plotPoints": plot_points,
+    }
+
+
+def validate_changes(nodes, changes):
+    keys_info = state_key_sets(nodes)
+    v2 = keys_info["version"] == 2
     if not isinstance(changes, dict) or len(changes) > (180 if v2 else 160):
         raise ValueError("状态格式不正确。")
-    activities, plot_points, writable, computed = {}, set(), set(), set()
-    for node in nodes:
-        kind, p = node["type"], node["props"]
-        bind = p.get("bind")
-        activity = kind == "countdown" or kind == "list" and p.get("editable") is True
-        if activity and not bind:
-            bind = node["id"]
-        if isinstance(bind, str):
-            writable.add(bind)
-            if activity:
-                activities[bind] = kind
-        if kind == "plot-surface":
-            point_key = bind if isinstance(bind, str) else (None if v2 else node["id"])
-            if isinstance(point_key, str):
-                plot_points.add(point_key)
-                writable.add(point_key)
-            for axis_bind in (p.get("xBind"), p.get("yBind")):
-                if isinstance(axis_bind, str):
-                    writable.add(axis_bind)
-        if kind == "state":
-            writable.update(state_values(p))
-        elif kind == "computed":
-            computed.update(item["name"] for item in computed_items(p))
+    activities = keys_info["activityKeys"]
+    plot_points = keys_info["plotPoints"]
+    persistable = keys_info["persistableKeys"]
+    computed = keys_info["computedKeys"]
     for key, value in changes.items():
         if not isinstance(key, str) or not KEY.fullmatch(key) or key in UNSAFE:
             raise ValueError("状态名不正确。")
-        if v2 and (key not in writable or key in computed or key in RESERVED):
+        if v2 and (key not in persistable or key in computed or key in RESERVED):
             raise ValueError("状态未声明或只读。")
         if key in activities:
             valid = valid_activity_state(value) and (
@@ -370,14 +489,21 @@ def validate_changes(nodes, changes):
     return v2
 
 
-def change_state(mid, changes):
+def change_state(mid, changes, expected_revision=None):
+    if expected_revision is not None and (
+        type(expected_revision) is not int or expected_revision < 1
+    ):
+        raise ValueError("版本参数不正确。")
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute(
-            "SELECT state,role,nodes FROM messages WHERE id=?", (mid,)
+            "SELECT state,role,nodes,revision FROM messages WHERE id=?", (mid,)
         ).fetchone()
         if not row or row["role"] != "assistant":
             raise KeyError(mid)
+        current_revision = row["revision"] if type(row["revision"]) is int else 1
+        if expected_revision is not None and expected_revision != current_revision:
+            raise StaleRevisionError(current_revision)
         state = json.loads(row["state"])
         v2 = validate_changes(json.loads(row["nodes"]), changes)
         state.update(changes)
