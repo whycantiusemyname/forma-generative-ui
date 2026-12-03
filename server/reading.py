@@ -15,7 +15,7 @@ def description(nodes):
     hidden = set()
     for node in nodes:
         kind, p = node["type"], node["props"]
-        if kind in ("state", "protocol", "computed") or node.get("parent") in hidden or "when" in node or "when" in p:
+        if kind in ("state", "protocol", "computed", "lifecycle") or node.get("parent") in hidden or "when" in node or "when" in p:
             hidden.add(node["id"])
             continue
         if kind == "each":
