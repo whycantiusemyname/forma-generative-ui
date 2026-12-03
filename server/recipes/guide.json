@@ -1,0 +1,142 @@
+{
+  "id": "authoring",
+  "title": "Forma GenUI Authoring Guide",
+  "version": 3,
+  "dualTrack": {
+    "dslV2": {
+      "label": "Forma DSL v2 (Default Track)",
+      "when": [
+        "Dashboards, KPI monitors, and filtered CRUD tables/lists",
+        "Interactive forms, calculators, budget/trip planners, and questionnaires",
+        "Parametric SVG diagrams (trajectories, geometry, schematics) and sampled function plots",
+        "Study tools such as flashcards, quizzes, and step-by-step walkthroughs",
+        "Local host-tool workbenches using callTool (unit_convert, clock_convert, dataset_query)"
+      ],
+      "rules": [
+        "Emit protocol(version:2), state, and computed at root BEFORE any visual node.",
+        "Keep parent-first ordering and at most 12 direct children per container.",
+        "Bind interactive rows via each with a stable business key ({{item.id}}) and source array."
+      ]
+    },
+    "sandboxApp": {
+      "label": "sandbox-app (Isolated Canvas/Code Track)",
+      "when": [
+        "Custom 2D Canvas or WebGL requestAnimationFrame simulation loops",
+        "Multi-body physics collisions, particle systems, and fluid/boids visualizations",
+        "Freehand drawing boards, pixel editors, and interactive mini-games"
+      ],
+      "rules": [
+        "Self-contained offline HTML/CSS/JS only; zero external URLs, CDNs, fetch, or remote assets.",
+        "First-release capabilities are strictly limited to [\"state\", \"resize\"].",
+        "html, css, js, and initialState are literal-only (no {{expr}} template expansion) and must fit within 80 KB UTF-8.",
+        "Provide bind and JSON-serializable initialState so user settings persist and reset cleanly."
+      ]
+    }
+  },
+  "controlMatrix": [
+    {
+      "control": "slider",
+      "useWhen": "Bounded continuous or stepped numeric tuning with live visual feedback (velocity, angle, temperature, threshold).",
+      "tips": "Always set min, max, step, unit; add marks:[{value,label}] for key ticks."
+    },
+    {
+      "control": "number",
+      "useWhen": "Exact numeric entry (prices, headcount, budget caps, coordinates) where typing digits beats dragging.",
+      "tips": "Specify min, max, step, unit; guard against invalid input with number($value, fallback)."
+    },
+    {
+      "control": "input",
+      "useWhen": "Short single-line text (names, notes, search queries, item titles).",
+      "tips": "Validate required text with trim(...) !== '' before push or send."
+    },
+    {
+      "control": "select",
+      "useWhen": "Single choice among 5+ options or longer labels (units, timezones, categories).",
+      "tips": "Enable searchable:true for long lists; pass strings or {label,value} objects."
+    },
+    {
+      "control": "segments",
+      "useWhen": "Fast mutually-exclusive filter or mode switching across 2-4 short options (All/Alert/Normal).",
+      "tips": "Keep labels concise (1-4 chars) so buttons stay on one row."
+    },
+    {
+      "control": "toggle",
+      "useWhen": "Immediate binary boolean switches (flip card, edit mode, show vectors, pause).",
+      "tips": "Prefer toggle over checkbox for instant UI state changes."
+    },
+    {
+      "control": "list",
+      "useWhen": "Static bullet/numbered lists, or single-node editable:true checklist with built-in add/check/delete/filter.",
+      "tips": "Switch to state array + each when rows require custom multi-field editing or cross-row computed totals."
+    },
+    {
+      "control": "countdown",
+      "useWhen": "Real wall-clock timers needing start/pause/reset and refresh recovery.",
+      "tips": "Always emit countdown with seconds and bind; never emulate timers with plain text."
+    }
+  ],
+  "darkThemeAndHierarchy": {
+    "surface": "Default surface is dark (#212121 card, #18181b canvas, #ededed primary text).",
+    "svg": [
+      "Use transparent or dark canvas (#18181b/#212121) unless theme:'light' is explicitly requested.",
+      "Use subtle gridlines (#ffffff1f), light readable labels (#e5e7eb/#9ca3af), and vivid data strokes (#38bdf8, #34d399, #fbbf24, #f472b6, #a78bfa)."
+    ],
+    "buttons": [
+      "Primary action: variant:'solid' with descriptive icon and semantic tone (blue/violet/green).",
+      "Secondary action: variant:'outline' (filter, flip, copy, send follow-up).",
+      "Tertiary or destructive action: variant:'ghost' (reset, remove; add tone:'rose' for destructive delete)."
+    ],
+    "tones": {
+      "green": "healthy, normal, mastered, within budget",
+      "amber": "caution, empty state, pending confirmation",
+      "rose": "alert, over-budget, error, destructive removal",
+      "blue": "primary action, informational metric",
+      "violet": "highlight, interactive experiment action",
+      "teal": "secondary derived metric"
+    }
+  },
+  "antiPatterns": [
+    {
+      "id": "no_computed_shadow",
+      "rule": "Never shadow a state key, control bind, activity key, or protected name (pi, PI, e, $value, $index) inside computed.",
+      "avoid": "Declaring both state.values.total and computed item name:'total'.",
+      "prefer": "Keep raw mutable inputs in state and distinct derived names in computed."
+    },
+    {
+      "id": "no_index_key_in_writable_each",
+      "rule": "Never use array index ({{$index}} or {{i}}) as key in a writable or interactive each loop.",
+      "avoid": "each with key:'{{$index}}' containing sliders, inputs, or delete buttons.",
+      "prefer": "Use a stable business ID key:'{{row.id}}' and set source:'rows'."
+    },
+    {
+      "id": "no_uid_in_render",
+      "rule": "Never call uid() in render templates, state defaults, or computed expressions; uid() is event-only.",
+      "avoid": "state.values.items with id:'{{uid(\"r\")}}' or text:'{{uid()}}'.",
+      "prefer": "Use literal initial IDs ('s1', 's2') in state and call uid('s') only inside on action handlers like push."
+    },
+    {
+      "id": "no_external_cdn_in_sandbox",
+      "rule": "Never include external URLs, CDNs, <script src>, <link href>, @import, or fetch() in sandbox-app.",
+      "avoid": "Loading Three.js, Chart.js, or Google Fonts from https://cdn... inside sandbox-app.",
+      "prefer": "Write 100% self-contained offline HTML, CSS, and Canvas/JS inside props.html/css/js."
+    },
+    {
+      "id": "sandbox_capabilities_v1",
+      "rule": "First-release sandbox-app capabilities are strictly limited to [\"state\", \"resize\"].",
+      "avoid": "Requesting unsupported capabilities such as network, clipboard, eval, or storage.",
+      "prefer": "Set capabilities:['state','resize'] and persist state via the bound state key."
+    },
+    {
+      "id": "declare_tool_targets",
+      "rule": "Always declare writable state keys for callTool resultTarget, statusTarget, and errorTarget.",
+      "avoid": "Pointing callTool resultTarget at an undeclared key or a computed name.",
+      "prefer": "Declare result, status, and error keys in root state.values before referencing them in callTool."
+    },
+    {
+      "id": "send_must_be_last",
+      "rule": "send must always be the final action in an event handler array.",
+      "avoid": "Placing set, toast, or callTool after a send action.",
+      "prefer": "Run state updates or callTool first, then place send as the last step."
+    }
+  ]
+}

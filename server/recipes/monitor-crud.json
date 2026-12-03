@@ -1,0 +1,486 @@
+{
+  "id": "monitor-crud",
+  "title": "传感器监控与 CRUD 工作台",
+  "track": "dsl-v2",
+  "keywords": [
+    "传感器",
+    "监控",
+    "监控台",
+    "告警",
+    "阈值",
+    "巡检",
+    "设备列表",
+    "增删改查",
+    "动态列表",
+    "sensor",
+    "monitor",
+    "monitoring",
+    "crud",
+    "alert",
+    "threshold",
+    "telemetry",
+    "device list"
+  ],
+  "secondaryKeywords": [
+    "筛选",
+    "温度",
+    "列表",
+    "增删",
+    "工作台",
+    "filter",
+    "dashboard",
+    "workbench",
+    "rows",
+    "table"
+  ],
+  "summary": "DSL v2 传感器监控工作台：支持全局阈值滑块、状态筛选、按稳定 ID 修改单行温度与新增/移除设备，非目标行保持不变。",
+  "tips": [
+    "在根级声明 protocol(2) + state(threshold, filter, draftName, sensors) + computed(totalCount, alertCount, visibleSensors, hasVisible)。",
+    "可写 each 循环必须使用稳定业务键 key:'{{sensor.id}}' 与 source:'sensors'，禁止使用数组下标。",
+    "新增行仅在事件动作 push 中调用 uid('s')，编辑与删除一律使用 byId:'{{sensor.id}}' 以保证非目标行不受影响。"
+  ],
+  "nodes": [
+    {
+      "id": "proto",
+      "parent": "root",
+      "type": "protocol",
+      "props": {
+        "version": 2
+      }
+    },
+    {
+      "id": "st",
+      "parent": "root",
+      "type": "state",
+      "props": {
+        "values": {
+          "threshold": 60,
+          "filter": "all",
+          "draftName": "",
+          "sensors": [
+            {
+              "id": "s1",
+              "name": "机房 A 温度",
+              "temperature": 42
+            },
+            {
+              "id": "s2",
+              "name": "冷通道压力",
+              "temperature": 74
+            },
+            {
+              "id": "s3",
+              "name": "配电柜湿度",
+              "temperature": 55
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cmp",
+      "parent": "root",
+      "type": "computed",
+      "props": {
+        "items": [
+          {
+            "name": "totalCount",
+            "expr": "{{len(sensors)}}"
+          },
+          {
+            "name": "alertCount",
+            "expr": "{{count(sensors, s => s.temperature > threshold)}}"
+          },
+          {
+            "name": "visibleSensors",
+            "expr": "{{filter(sensors, s => filter === 'all' ? true : (filter === 'alert' ? s.temperature > threshold : s.temperature <= threshold))}}"
+          },
+          {
+            "name": "hasVisible",
+            "expr": "{{len(visibleSensors) > 0}}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "root_card",
+      "parent": "root",
+      "type": "card",
+      "props": {
+        "title": "机房传感器监控台",
+        "subtitle": "共 {{totalCount}} 台 · 超阈告警 {{alertCount}} 台"
+      }
+    },
+    {
+      "id": "top_controls",
+      "parent": "root_card",
+      "type": "row",
+      "props": {
+        "gap": "md",
+        "align": "center"
+      }
+    },
+    {
+      "id": "threshold_slider",
+      "parent": "top_controls",
+      "type": "slider",
+      "props": {
+        "label": "告警阈值",
+        "min": 20,
+        "max": 100,
+        "step": 5,
+        "unit": "°C",
+        "marks": [
+          { "value": 20, "label": "20°C" },
+          { "value": 60, "label": "60°C" },
+          { "value": 100, "label": "100°C" }
+        ],
+        "value": "{{threshold}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "threshold",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "filter_seg",
+      "parent": "top_controls",
+      "type": "segments",
+      "props": {
+        "label": "状态筛选",
+        "options": [
+          { "label": "全部", "value": "all" },
+          { "label": "告警", "value": "alert" },
+          { "label": "正常", "value": "normal" }
+        ],
+        "value": "{{filter}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "filter",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "add_row",
+      "parent": "root_card",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "draft_input",
+      "parent": "add_row",
+      "type": "input",
+      "props": {
+        "label": "新增传感器",
+        "placeholder": "输入设备名称",
+        "value": "{{draftName}}",
+        "on": {
+          "change": {
+            "op": "set",
+            "target": "draftName",
+            "value": "{{$value}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "add_btn",
+      "parent": "add_row",
+      "type": "button",
+      "props": {
+        "label": "添加设备",
+        "icon": "plus",
+        "variant": "solid",
+        "tone": "blue",
+        "on": {
+          "click": {
+            "op": "if",
+            "test": "{{trim(draftName) !== ''}}",
+            "then": [
+              {
+                "op": "push",
+                "target": "sensors",
+                "item": {
+                  "id": "{{uid('s')}}",
+                  "name": "{{trim(draftName)}}",
+                  "temperature": 48
+                }
+              },
+              {
+                "op": "set",
+                "target": "draftName",
+                "value": ""
+              }
+            ],
+            "else": {
+              "op": "toast",
+              "text": "请输入设备名称"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "reset_btn",
+      "parent": "add_row",
+      "type": "button",
+      "props": {
+        "label": "重置",
+        "icon": "reset",
+        "variant": "ghost",
+        "on": {
+          "click": {
+            "op": "reset"
+          }
+        }
+      }
+    },
+    {
+      "id": "empty_callout",
+      "parent": "root_card",
+      "type": "callout",
+      "when": "{{!hasVisible}}",
+      "props": {
+        "title": "暂无匹配设备",
+        "text": "请调整筛选条件或添加新传感器。",
+        "tone": "amber"
+      }
+    },
+    {
+      "id": "sensor_stack",
+      "parent": "root_card",
+      "type": "stack",
+      "when": "{{hasVisible}}",
+      "props": {
+        "gap": "sm"
+      }
+    },
+    {
+      "id": "sensor_loop",
+      "parent": "sensor_stack",
+      "type": "each",
+      "props": {
+        "in": "{{visibleSensors}}",
+        "as": "sensor",
+        "key": "{{sensor.id}}",
+        "source": "sensors"
+      }
+    },
+    {
+      "id": "sensor_card",
+      "parent": "sensor_loop",
+      "type": "card",
+      "props": {
+        "title": "{{sensor.name}}",
+        "subtitle": "当前读数 {{sensor.temperature}}°C"
+      }
+    },
+    {
+      "id": "sensor_head",
+      "parent": "sensor_card",
+      "type": "row",
+      "props": {
+        "gap": "sm",
+        "align": "center"
+      }
+    },
+    {
+      "id": "badge_alert",
+      "parent": "sensor_head",
+      "type": "badge",
+      "when": "{{sensor.temperature > threshold}}",
+      "props": {
+        "text": "超出阈值",
+        "tone": "rose",
+        "pill": true
+      }
+    },
+    {
+      "id": "badge_ok",
+      "parent": "sensor_head",
+      "type": "badge",
+      "when": "{{sensor.temperature <= threshold}}",
+      "props": {
+        "text": "正常",
+        "tone": "green",
+        "pill": true
+      }
+    },
+    {
+      "id": "remove_btn",
+      "parent": "sensor_head",
+      "type": "button",
+      "props": {
+        "label": "移除",
+        "icon": "trash",
+        "variant": "ghost",
+        "tone": "rose",
+        "on": {
+          "click": {
+            "op": "remove",
+            "target": "sensors",
+            "byId": "{{sensor.id}}"
+          }
+        }
+      }
+    },
+    {
+      "id": "sensor_temp_slider",
+      "parent": "sensor_card",
+      "type": "slider",
+      "props": {
+        "label": "模拟温度",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "unit": "°C",
+        "value": "{{sensor.temperature}}",
+        "on": {
+          "change": {
+            "op": "update",
+            "target": "sensors",
+            "byId": "{{sensor.id}}",
+            "patch": {
+              "temperature": "{{$value}}"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "assertions": {
+    "initialState": {},
+    "initialExpected": {
+      "computed": {
+        "totalCount": 3,
+        "alertCount": 1,
+        "hasVisible": true
+      },
+      "visibleNodeIds": ["sensor_card::s1", "sensor_card::s2", "sensor_card::s3"]
+    },
+    "steps": [
+      {
+        "name": "edit_target_row_temp",
+        "templateId": "sensor_temp_slider",
+        "keyChain": ["s1"],
+        "event": "change",
+        "value": 82,
+        "expect": {
+          "ok": true,
+          "computed": {
+            "totalCount": 3,
+            "alertCount": 2
+          },
+          "rowChecks": [
+            {
+              "array": "sensors",
+              "id": "s1",
+              "fields": { "name": "机房 A 温度", "temperature": 82 }
+            },
+            {
+              "array": "sensors",
+              "id": "s2",
+              "fields": { "name": "冷通道压力", "temperature": 74 }
+            },
+            {
+              "array": "sensors",
+              "id": "s3",
+              "fields": { "name": "配电柜湿度", "temperature": 55 }
+            }
+          ]
+        }
+      },
+      {
+        "name": "filter_alert_only",
+        "templateId": "filter_seg",
+        "keyChain": [],
+        "event": "change",
+        "value": "alert",
+        "expect": {
+          "ok": true,
+          "visibleNodeIds": ["sensor_card::s1", "sensor_card::s2"],
+          "hiddenNodeIds": ["sensor_card::s3"]
+        }
+      },
+      {
+        "name": "filter_restore_all",
+        "templateId": "filter_seg",
+        "keyChain": [],
+        "event": "change",
+        "value": "all",
+        "expect": {
+          "ok": true,
+          "visibleNodeIds": ["sensor_card::s1", "sensor_card::s2", "sensor_card::s3"]
+        }
+      },
+      {
+        "name": "type_new_sensor_name",
+        "templateId": "draft_input",
+        "keyChain": [],
+        "event": "change",
+        "value": "电池室烟感",
+        "expect": {
+          "ok": true,
+          "state": { "draftName": "电池室烟感" }
+        }
+      },
+      {
+        "name": "add_new_sensor_row",
+        "templateId": "add_btn",
+        "keyChain": [],
+        "event": "click",
+        "expect": {
+          "ok": true,
+          "state": { "draftName": "" },
+          "computed": { "totalCount": 4, "alertCount": 2 },
+          "lastRow": {
+            "array": "sensors",
+            "idPrefix": "s-",
+            "fields": { "name": "电池室烟感", "temperature": 48 }
+          }
+        }
+      },
+      {
+        "name": "remove_added_sensor_by_id",
+        "templateId": "remove_btn",
+        "keyChain": ["$lastAddedId:sensors"],
+        "event": "click",
+        "expect": {
+          "ok": true,
+          "computed": { "totalCount": 3, "alertCount": 2 },
+          "rowChecks": [
+            {
+              "array": "sensors",
+              "id": "s1",
+              "fields": { "name": "机房 A 温度", "temperature": 82 }
+            },
+            {
+              "array": "sensors",
+              "id": "s2",
+              "fields": { "name": "冷通道压力", "temperature": 74 }
+            },
+            {
+              "array": "sensors",
+              "id": "s3",
+              "fields": { "name": "配电柜湿度", "temperature": 55 }
+            }
+          ]
+        }
+      }
+    ],
+    "expected": {
+      "finalTotalCount": 3,
+      "targetUpdated": { "id": "s1", "temperature": 82 },
+      "nonTargetPreserved": ["s2", "s3"]
+    }
+  }
+}
