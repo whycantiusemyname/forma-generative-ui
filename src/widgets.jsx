@@ -10,6 +10,7 @@ import { Countdown, EditableList } from "./activities";
 import { canonical, surface, textStyle, limit } from "./variants";
 import { FragmentView, ChoiceSearch } from "./layers";
 import { executeAction } from "./runtime-core";
+import { createLifecycleScheduler } from "./scheduler";
 import { runHostOps } from "./host-actions";
 import { createToolBroker } from "./tool-broker";
 import { api, outstanding } from "./api";
@@ -1216,36 +1217,67 @@ export function RenderedUI({
         : message.displayNodes ?? message.nodes,
     [message.nodes, message.displayNodes, message.preview?.node],
   );
-  const toolBroker = useMemo(() => createToolBroker({
-    async fetcher(payload) {
-      try {
-        return await api("/api/tools/execute", "POST", payload);
-      } catch (error) {
-        // api preserves the decoded server error code in the HTTP error message.
-        if ([400, 403, 404].includes(error.status))
-          return { status: "error", error: error.message };
-        throw error;
-      }
-    },
-  }), [message.id, message.revision]);
-  const actionGenRef = useRef(0);
-  useEffect(() => {
-    actionGenRef.current += 1;
-    return () => {
-      actionGenRef.current += 1;
-    };
+  const toolBroker = useMemo(() => {
+    const slots = new Set();
+    const broker = createToolBroker({
+      onChange(id, slot) {
+        if (slot.status === "idle") slots.delete(id);
+        else slots.add(id);
+      },
+      async fetcher(payload) {
+        try {
+          return await api("/api/tools/execute", "POST", payload);
+        } catch (error) {
+          if ([400, 403, 404].includes(error.status))
+            return { status: "error", error: error.message };
+          throw error;
+        }
+      },
+    });
+    return { ...broker, clearSlots(pendingOnly = false) {
+      for (const id of slots)
+        if (!pendingOnly || broker.getState(id).status === "loading") broker.reset(id);
+    } };
   }, [message.id, message.revision]);
+  useLayoutEffect(() => () => toolBroker.clearSlots(), [toolBroker]);
   const worker = useRef(null),
     pendingTurn = useRef(null),
     inFlight = useRef(false),
     pending = useRef(null),
     revision = useRef(0),
     latestAppliedRev = useRef(0),
-    liveStateRef = useRef({}),
     warningRef = useRef(onWarnings);
   warningRef.current = onWarnings;
-  const values = { ...rendered.defaults, ...message.state, ...outstanding(message.id, message.revision) };
-  liveStateRef.current = values;
+  const [stateVersion, setStateVersion] = useState(0);
+  const callbacks = useRef({});
+  const editVersion = useRef(0);
+  const scheduler = useMemo(() => createLifecycleScheduler({
+    onPersist: patch => callbacks.current.change(patch),
+    onChange: () => {
+      ++revision.current;
+      setStateVersion(v => v + 1);
+    },
+    onDiagnostic: text => callbacks.current.notice(text),
+    onHostOps: (ops, guards) => runHostOps(ops, { ...callbacks.current, ...guards }),
+  }), []);
+  useLayoutEffect(() => {
+    callbacks.current = { change, notice, toolBroker, sendMessage };
+  });
+  useLayoutEffect(() => {
+    document.addEventListener("visibilitychange", scheduler.visibilityChanged);
+    return () => {
+      document.removeEventListener("visibilitychange", scheduler.visibilityChanged);
+      scheduler.dispose();
+    };
+  }, [scheduler]);
+  useLayoutEffect(() => {
+    scheduler.update({
+      id: message.id, revision: message.revision, status: message.status, nodes,
+      state: { ...message.state, ...outstanding(message.id, message.revision) },
+    });
+  }, [scheduler, message.id, message.revision, message.status, nodes, message.state]);
+  const effectiveValues = () => ({ ...rendered.defaults, ...scheduler.getEffectiveState() });
+  const values = effectiveValues();
   useLayoutEffect(() => {
     let engine;
     const fail = () => {
@@ -1305,7 +1337,7 @@ export function RenderedUI({
     if (!worker.current) return;
     const job = {
       nodes,
-      state: { ...message.state, ...outstanding(message.id, message.revision) },
+      state: scheduler.getEffectiveState(),
       time,
       playing,
       settled: message.status !== "streaming",
@@ -1316,7 +1348,7 @@ export function RenderedUI({
       inFlight.current = true;
       worker.current.postMessage(job);
     }
-  }, [nodes, message.status, message.state, message.revision, time, playing]);
+  }, [nodes, message.id, message.status, message.state, message.revision, time, playing, scheduler, stateVersion]);
   if (broken || (!rendered.roots.length && rendered.warnings.length))
     return (
       <section className="reading-panel">
@@ -1327,14 +1359,14 @@ export function RenderedUI({
       </section>
     );
   function commit(patch) {
-    liveStateRef.current = { ...liveStateRef.current, ...patch };
-    ++revision.current;
-    change(patch);
+    ++editVersion.current;
+    toolBroker.clearSlots(true);
+    scheduler.applyUserPatch(patch);
   }
   function dispatchAction(node, event, value, meta = {}) {
     const res = executeAction({
       nodes: message.displayNodes ?? message.nodes,
-      state: liveStateRef.current,
+      state: effectiveValues(),
       instanceId: node.id,
       templateId: node.templateId || node.id,
       submitterId: meta.submitterId || "",
@@ -1347,10 +1379,11 @@ export function RenderedUI({
     }
     const changed = Object.keys(res.patch).length > 0;
     if (changed) commit(res.patch);
-    const gen = actionGenRef.current;
+    else scheduler.activateTimers();
+    const gen = scheduler.mountGeneration, edit = editVersion.current;
     void runHostOps(res.hostOps, {
-      notice, sendMessage, toolBroker, commitState: commit,
-      isStale: () => actionGenRef.current !== gen,
+      notice, sendMessage, toolBroker, commitState: scheduler.applyHostPatch,
+      isStale: () => scheduler.isStale(gen) || edit !== editVersion.current,
       clipboard: navigator.clipboard,
       openWindow: (...args) => window.open(...args),
     });
@@ -1365,7 +1398,7 @@ export function RenderedUI({
       submitterId,
       keyChain,
       nodes: message.displayNodes ?? message.nodes,
-      state: liveStateRef.current,
+      state: effectiveValues(),
       time,
     });
   }
@@ -1375,7 +1408,9 @@ export function RenderedUI({
       ? new Set(rendered.persistableKeys || rendered.writableKeys)
       : null;
   const reset = (root) => {
-    actionGenRef.current += 1;
+    scheduler.reset();
+    toolBroker.clearSlots();
+    setStateVersion(v => v + 1);
     play(null);
     setTime(0);
     if (!root) {
@@ -1383,7 +1418,7 @@ export function RenderedUI({
       for (const [key, val] of Object.entries(rendered.defaults)) {
         if (!writableSet || writableSet.has(key)) next[key] = val;
       }
-      if (Object.keys(next).length) commit(next);
+      if (Object.keys(next).length) scheduler.applyHostPatch(next);
       return;
     }
     const selected = {};
@@ -1393,7 +1428,7 @@ export function RenderedUI({
       n.children.forEach(collect);
     }
     collect(root);
-    if (Object.keys(selected).length) commit(selected);
+    if (Object.keys(selected).length) scheduler.applyHostPatch(selected);
   };
   const ctx = {
     mid: message.id,

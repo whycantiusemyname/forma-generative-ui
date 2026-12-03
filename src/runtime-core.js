@@ -197,7 +197,8 @@ export function encodeInstanceId(templateId, keyChain = []) {
     : templateId;
 }
 
-const metadata = new Set(["protocol", "state", "computed"]);
+const metadata = new Set(["protocol", "state", "computed", "lifecycle"]);
+export const AUTOMATIC_FORBIDDEN_HOST_OPS = Object.freeze(new Set(["send", "openUrl", "copy"]));
 const protectedNames = new Set([
   ...reserved,
   "pi",
@@ -218,7 +219,7 @@ const diagnostic = (message, level = "error", nodeId) => ({
 export function compileIR(nodes = []) {
   const version = nodes.some(
     (n) =>
-      ["state", "computed", "group", "each", "sandbox-app"].includes(n.type) ||
+      ["state", "computed", "group", "each", "sandbox-app", "lifecycle"].includes(n.type) ||
       (n.type === "protocol" && n.props?.version === 2) ||
       Object.hasOwn(n, "when") ||
       Object.hasOwn(n.props || {}, "when") ||
@@ -253,7 +254,13 @@ export function compileIR(nodes = []) {
         );
         continue;
       }
-      if (n.type === "state") {
+      if (n.type === "lifecycle") {
+        if (ir.lifecycle) ir.diagnostics.push(diagnostic("重复的 lifecycle 声明", "error", n.id));
+        else {
+          const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
+          ir.lifecycle = { onMount: list(p.onMount), watches: list(p.watches), timers: list(p.timers) };
+        }
+      } else if (n.type === "state") {
         for (const [key, v] of Object.entries(
           p.values ?? (p.name ? { [p.name]: p.initial } : {}),
         )) {
@@ -692,7 +699,15 @@ export function resolveTurnSubmission({
     return { error: err.message };
   }
 }
-export function executeAction({
+export function executeAction(options) {
+  return executeActions(options);
+}
+
+export function executeLifecycleActions({ nodes, state, actions, extra = {}, time = 0 }) {
+  return executeActions({ nodes, state, time }, { actions, extra });
+}
+
+function executeActions({
   nodes = [],
   state = {},
   instanceId = "",
@@ -702,7 +717,7 @@ export function executeAction({
   event = "click",
   value,
   time = 0,
-} = {}) {
+} = {}, automatic) {
   let diagnostics = [];
   try {
     const ir = compileIR(nodes),
@@ -714,7 +729,7 @@ export function executeAction({
       throw Error("声明或派生表达式无效");
     if (instanceId && templateId && instanceId.split("::")[0] !== templateId)
       throw Error("实例模板不匹配");
-    const located = locate(
+    const located = automatic ? { target: { id: "lifecycle", type: "lifecycle" }, ancestors: [], chain: [], locals: {} } : locate(
       ir,
       base.env,
       instanceId || templateId,
@@ -736,7 +751,7 @@ export function executeAction({
       }
     }
     const events = target.props?.on;
-    if (!events || !Object.hasOwn(events, event))
+    if (!automatic && (!events || !Object.hasOwn(events, event)))
       throw Error("未定义事件 " + event);
     const patch = {},
       hostOps = [];
@@ -802,6 +817,14 @@ export function executeAction({
     }
 
     const scope = { ...base.env, $value: value };
+    if (automatic) {
+      for (const key of ["$dt", "$timerId", "$watchKey", "$prev", "$next"]) {
+        if (!Object.hasOwn(automatic.extra, key)) continue;
+        const v = automatic.extra[key];
+        assertProtocolJson(v);
+        scope[key] = key === "$dt" ? clamp(Number(v) || 0, 0, 0.25) : v;
+      }
+    }
     for (const key of ir.computedKeys) {
       if (Object.hasOwn(located.locals, key)) continue;
       Object.defineProperty(scope, key, {
@@ -830,7 +853,7 @@ export function executeAction({
       if (
         !validName(key) ||
         ir.computedKeys.has(key) ||
-        (ir.version === 2 && !ir.writableKeys.has(key))
+        ((automatic || ir.version === 2) && !ir.writableKeys.has(key))
       )
         throw Error("不可写的状态键 " + key);
     }
@@ -848,6 +871,8 @@ export function executeAction({
           throw new BudgetError("动作超过步数或层级限制");
         if (sent) throw Error("发送必须是最后一个动作");
         const key = a.target;
+        if (automatic && AUTOMATIC_FORBIDDEN_HOST_OPS.has(a.op))
+          throw Error("自动事件禁止执行 " + a.op);
         switch (a.op) {
           case "if": {
             const branch = read(a.test) ? a.then : a.else;
@@ -996,7 +1021,7 @@ export function executeAction({
       if (p.xBind) write(p.xBind, value.x);
       if (p.yBind) write(p.yBind, value.y);
     }
-    run(events[event]);
+    run(automatic ? automatic.actions : events[event]);
     for (const v of Object.values(patch)) assertProtocolJson(v);
     const mergedState = { ...state, ...patch };
     if (
